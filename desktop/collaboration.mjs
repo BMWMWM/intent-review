@@ -1,6 +1,6 @@
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
-import {demand,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
+import {demand,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
 import {businessIntent} from './intent.mjs'
 import {randomBytes} from 'node:crypto'
 import {SaxesParser} from 'saxes'
@@ -362,6 +362,10 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
      const changes=diff(baseline.files,state.files)
      if(changes.some(testSource)?!claimed:!missing||!changes.length||!changes.every(n=>implementation(n)&&state.files[n]))return null
      request=candidate
+     if(ambiguousRelay(request)){
+      inform('review','会话引文中的字符可能被转义，已暂停执行和修复。请先对照原文核实新增断言。')
+      return null
+     }
     }
     session=e.sessionId;task=e.taskId
     return await submit(e)||null

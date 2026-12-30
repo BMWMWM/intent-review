@@ -61,3 +61,10 @@ export function coverageReply(audit){
   (gaps.some(r=>!r.derived)?'请重新逐条对照用户的原始业务样例，找出没有用同一断言比较输入调用和预期的项，补齐确实遗漏的场景。':'')+
   '只在原任务允许且预期可靠时添加独立测试方法，用直接的相等断言对照源输入和预期。保留已有测试、实现与配置，不自行运行，不提交，不发布。新增后按原格式只报告新增方法。已有充分覆盖或无法确认时说明后停止。'}
 }
+
+// A relay can escape text before the model sees it. In particular the exact
+// strings "&unknown;" and "&amp;unknown;" have different business meanings.
+// Never guess a decoding depth or repair an implementation from that quote.
+export function ambiguousRelay(request){
+ return request?.origin==='relay'&&/&(?:amp|lt|gt|quot|apos|#(?:0*(?:34|38|39|60|62)|x0*(?:22|26|27|3c|3e)));/i.test(request.text)
+}

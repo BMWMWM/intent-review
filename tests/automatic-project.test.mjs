@@ -598,3 +598,29 @@ test('补充样例需要声明本次新增的方法，不能拿已通过的旧�
  assert.match(f.review.at(-1).detail,/不一致/)
  assert.equal(f.saved.length,0)
 })
+
+test('转交的实体引文可能已变形，执行之前暂停；直接提交原文优先，不按引文反解',async t=>{
+ const quoted=summary('test_first')+'\n【本轮需求】\n客服导入时「&amp;unknown;」原样保留。\n【需求结束】'
+ for(const direct of [false,true]){
+  const f=await fixture(t,{steps:[failed(first)]})
+  await f.mode.begin()
+  await f.start()
+  if(direct)assert.ok(await f.prompt('客服导入时「&unknown;」原样保留。'))
+  await f.add('test_first')
+  const action=await f.event('stop',quoted)
+  const detail=f.review.at(-1)
+  if(direct){
+   assert.equal(action.decision,'block')
+   assert.equal(detail.request.origin,'direct')
+   assert.equal(detail.request.text,'客服导入时「&unknown;」原样保留。')
+  }else{
+   assert.equal(action,null)
+   assert.equal(detail.phase,'review')
+   assert.match(detail.detail,/转义/)
+   assert.equal(detail.request.origin,'relay')
+   assert.equal(f.calls.length,0)
+   assert.equal(f.saved.length,0)
+   assert.equal(f.mode.status().phase,'attention')
+  }
+ }
+})

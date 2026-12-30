@@ -27,3 +27,12 @@ test('仅对逐处单遍转换推导紧邻重复的组合，不向开发工具�
  assert.equal(coverageReply({rows:auditObligations(extra,[{name:'proof',body:'assertEquals("&<&", convert("&amp;&lt;&amp;"));'}])}),undefined)
  assert.equal(coverageReply({rows:auditObligations('按渠道区分费用。')}),undefined)
 })
+
+test('常见转义只在跨会话引文中暂停，保留原值且不自行猜解',async()=>{
+ const {ambiguousRelay}=await import('../desktop/demand.mjs')
+ for(const text of ['&amp;','&lt;','&gt;','&quot;','&apos;','&#38;','&#039;','&#x0026;','&#x3E;']){
+  assert.equal(ambiguousRelay({origin:'relay',text}),true)
+  assert.equal(ambiguousRelay({origin:'direct',text}),false)
+ }
+ assert.equal(ambiguousRelay({origin:'relay',text:'支持 A&B 两种仓位'}),false)
+})
