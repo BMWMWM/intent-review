@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './project.mjs'
-import { listen, mask, sources as allowedSources } from './bridge.mjs'
+import { codexStop, listen, mask, sources as allowedSources } from './bridge.mjs'
 
 const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
 function id(value) {
@@ -169,6 +169,10 @@ export async function openTracker(root, onUpdate, options = {}) {
       text:mask(data.text),paths:[],bindings:[],confirmedVersion:false,complete:false
     }
     if (type === 'prompt' && !event.text) invalid()
+    if (source === 'codex' && type === 'stop' && event.sessionId && event.taskId && data.proposed) {
+      const {proposed} = codexStop(event.text)
+      if (proposed && proposed === data.proposed) event.proposed = proposed
+    }
     if (source !== 'manual') {
       // Acknowledge the validated event before any filesystem work. Multiple
       // hooks arriving during the same scan share one subsequent refresh.

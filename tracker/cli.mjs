@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { projectRoot, relativeName, MiB } from './project.mjs'
-import { mask, send } from './bridge.mjs'
+import { codexStop, mask, send } from './bridge.mjs'
 import { hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
@@ -59,7 +59,10 @@ export function fromHook(project, source, data) {
     if (text) return {...event, type:'prompt',text}
     return {...event,type:'error',text:'未收到可确认的本轮提交原文，请手动提供。'}
   }
-  if (data.hook_event_name === 'Stop') return {...event, type:'stop', text:mask(data.last_assistant_message)}
+  if (data.hook_event_name === 'Stop') {
+    const reply = data.last_assistant_message
+    return {...event,type:'stop',...(source === 'codex' ? codexStop(reply) : {text:mask(reply)})}
+  }
   if ((source !== 'codex' && data.hook_event_name === 'StopFailure') ||
       (['claude','codex'].includes(source) && data.hook_event_name === 'Interrupt'))
     return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}

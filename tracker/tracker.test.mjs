@@ -298,6 +298,77 @@ test('Codex 只忽略独立的下一条消息建议标记，普通提及、其�
   assert.equal(hook(marker,'codex',{hook_event_name:'Stop',last_assistant_message:marker})?.type,'stop')
 })
 
+test('Codex 仅从本轮停止回复的独立标记块提取候选，不解析其他来源和普通答案',()=>{
+  const root=path.resolve('synthetic')
+  const block=body=>'【验收要求】\n'+body+'\n【验收结束】'
+  const stop=(text,source='codex',extra={})=>fromHook({root},source,{
+    cwd:root,session_id:'session',turn_id:'turn',hook_event_name:'Stop',
+    last_assistant_message:text,transcript_path:'/禁止读取.jsonl',...extra
+  })
+  const one='导出保留部门筛选'
+  const twelve=Array.from({length:12},(_,i)=>'第 '+(i+1)+' 项').join('\n')
+  assert.equal(stop(block(one)).proposed,one)
+  assert.equal(stop(block(twelve)).proposed,twelve)
+  assert.equal(stop(block('字'.repeat(420))).proposed.length,420)
+  const long=stop('已完成。'.repeat(3000)+'\n'+block(one))
+  assert.equal(long.proposed,one)
+  assert.ok(long.text.length<=8192)
+  for(const reply of [
+    null,{},one,'已处理。验收要求：'+one,'请阅读'+block(one),block(one)+'附注',
+    '【验收要求】\n'+one,one+'\n【验收结束】','【验收结束】\n'+block(one),
+    block(''),block('  '),block(one+'\n\n其他'),block(block(one)),block(one)+'\n'+block(one),
+    block(twelve+'\n第十三项'),block('字'.repeat(421)),block(Array(11).fill('字'.repeat(400)).join('\n')),
+    '```text\n'+block(one)+'\n```','~~~\n'+block(one)+'\n~~~',block('```js\n内容\n```'),
+    block('#!/bin/sh'),block('node run.mjs'),block('<script>示例</script>'),block('{"automatic":true}'),
+    block('控制字符\u0000'),block('-----BEGIN PRIVATE KEY-----\n正文')
+  ]){
+    const event=stop(reply)
+    assert.equal(event.type,'stop')
+    assert.equal(Object.hasOwn(event,'proposed'),false)
+  }
+  for(const source of ['claude','qwen'])assert.equal(stop(block(one),source).proposed,undefined)
+  const cursor=stop(block(one),'cursor',{workspace_roots:[root],conversation_id:'c',generation_id:'g',
+    hook_event_name:'stop',status:'completed'})
+  assert.equal(cursor.type,'stop')
+  assert.equal(cursor.proposed,undefined)
+  assert.equal(stop(block(one),'codex',{hook_event_name:'UserPromptSubmit',prompt:one}).proposed,undefined)
+  assert.equal(stop(block(one),'codex',{hook_event_name:'Interrupt'}).proposed,undefined)
+  assert.equal(stop(block(one),'codex',{agent_id:'child'}),undefined)
+})
+
+test('备用候选随同一条停止通知传递，遮盖凭据，拒绝脱离原文或越权的候选字段',socketOnly,async t=>{
+  const {open,cli,east}=await fixture(t)
+  const tracker=await open({sources:['codex','claude']})
+  const project=await projectRoot(east)
+  const message='以下是本轮说明。\r\n【验收要求】\r\n导出继承筛选\r\n隐藏口令=纸舟样例739\r\n【验收结束】\r\n其他说明。'
+  const input={cwd:east,session_id:'s',turn_id:'one',hook_event_name:'Stop',last_assistant_message:message,
+    transcript_path:'/禁止读取.jsonl',automatic:true,bindings:[{test:'不应登记'}]}
+  const hook=()=>cli(['hook','--source','codex'],JSON.stringify(input))
+  assert.deepEqual(await hook(),{code:0,stdout:'',stderr:''})
+  await tracker.refresh()
+  const [e]=tracker.state.events
+  assert.equal(tracker.state.events.length,1)
+  assert.equal(e.type,'stop')
+  assert.equal(e.taskId,'one')
+  assert.equal(e.proposed,'导出继承筛选\n隐藏［已遮盖］')
+  assert.deepEqual(e.bindings,[])
+  assert.equal(e.confirmedVersion,false)
+  assert.equal(e.complete,false)
+  assert.doesNotMatch(JSON.stringify(e),/纸舟样例739|禁止读取|automatic|不应登记/)
+  for(const other of [
+    {text:'普通回答'},{proposed:'其他内容'},{source:'claude'},{type:'prompt'},{taskId:''}
+  ]){
+    await send(project,{source:'codex',type:'stop',sessionId:'s',taskId:'two',text:e.text,proposed:e.proposed,...other})
+  }
+  await tracker.refresh()
+  assert.equal(tracker.state.events.length,6)
+  assert.equal(tracker.state.events.filter(item=>item.proposed).length,1)
+  await tracker.setSources(['claude'])
+  await hook()
+  await tracker.refresh()
+  assert.equal(tracker.state.events.length,6)
+})
+
 test('Cursor 桌面事件限定单根项目，不读取附件、历史、其他响应和思考段',socketOnly,async t=>{
   const {open,cli,east,west}=await fixture(t)
   const tracker=await open({sources:['cursor']})

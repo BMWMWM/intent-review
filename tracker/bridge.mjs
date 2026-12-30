@@ -96,3 +96,46 @@ export function mask(text) {
     .replace(/(?:bearer\s+|sk-|gh[pousr]_|github_pat_|AKIA)[\w+\-/.=]{8,}/gi, '［已遮盖］')
     .replace(/https?:\/\/\S+@/gi, '［已遮盖］@').trim()
 }
+
+// Only a single, explicit block outside Markdown fences can supply candidates.
+// Preserve the ordinary stop even when a block is malformed or too large for
+// the review editor. These strings never become control fields or evidence.
+export function codexStop(message) {
+  const stop = {text:mask(message)}
+  if (typeof message !== 'string' || !message.includes('【验收要求】')) return stop
+  let fence = '', opened = false, closed = false
+  const rows = []
+  for (const raw of message.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (fence) {
+      if (line.startsWith(fence) && /^(?:`+|~+)$/.test(line)) fence = ''
+      continue
+    }
+    const code = line.match(/^(`{3,}|~{3,})/)
+    if (code) {
+      if (opened && !closed) return stop
+      fence = code[1]
+      continue
+    }
+    if (line === '【验收要求】') {
+      if (opened) return stop
+      opened = true
+    } else if (line === '【验收结束】') {
+      if (!opened || closed || !rows.length) return stop
+      closed = true
+    } else if (opened && !closed) {
+      if (!line || rows.length >= 12 || line.length > 420 ||
+          /[\p{Cc}\u2028\u2029]|【验收(?:要求|结束)】/u.test(line) ||
+          /^(?:#!|[$>]\s|[\[{]|(?:bash|sh|zsh|node|npm|npx|python\d*|pwsh|powershell)\s)|<\/?(?:script|pre|code)\b/i.test(line)) return stop
+      rows.push(line)
+    }
+  }
+  const block = rows.join('\n')
+  if (!closed || block.length > 4200 || /-----BEGIN /i.test(message)) return stop
+  const proposed = mask(block)
+  if (!proposed) return stop
+  // For a long answer keep the explicit excerpt instead of truncating through
+  // a marker. The receiving side can then validate the same complete block.
+  if (message.length > 8192) stop.text = '【验收要求】\n'+proposed+'\n【验收结束】'
+  return {...stop,proposed}
+}
