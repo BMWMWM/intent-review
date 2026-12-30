@@ -100,6 +100,12 @@ async function content(project, name, max, guard, metadata = false, cache, budge
   } finally { await handle.close() }
 }
 
+export async function testEntry(project, target, guard = () => {}) {
+  const name = relativeName(project, target)
+  if (!/\.[cm]?js$/i.test(name)) deny()
+  return (await content(project, name, 2 * MiB, guard)).bytes
+}
+
 export async function reportFile(project, target, guard = () => {}) {
   const name = relativeName(project, target)
   if (!/\.xml$/i.test(name) || /(?:^|\/)(?:pom|AndroidManifest)\.xml$/i.test(name)) deny()

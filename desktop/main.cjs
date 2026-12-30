@@ -39,7 +39,14 @@ const settingsFile=path.join(app.getPath('userData'),'preferences.json')
 const shortcuts=['','CommandOrControl+Shift+J','CommandOrControl+Shift+K','CommandOrControl+Shift+U','CommandOrControl+Shift+Y','CommandOrControl+Shift+9','CommandOrControl+Shift+8']
 let prefs={hotkey:'',model:'',notifications:false,background:false}
 let win,tray,quitting=false,selectionWorker=null,tracker=null,epoch=0,watch=null,tracking=null
-let activeModel=null,activeList=null
+let activeModel=null,activeList=null,plan=null,execution=null,runnerBusy=false,grantVersion=0
+const reviewStore=code?require('./archive.cjs').archive(app.getPath('userData')):null
+function revokeRunner(){
+ grantVersion++
+ plan=null
+ execution?.abort()
+ execution=null
+}
 function send(k,v){if(win && !win.isDestroyed() && win.webContents.getURL()===entry)win.webContents.send(k,v)}
 function show(){if(!win||win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus()}
 function cancelSelection(){
@@ -48,6 +55,7 @@ function cancelSelection(){
  worker?.kill()
 }
 function stopTracking(){
+ revokeRunner()
  epoch++
  tracking?.abort();tracking=null
  tracker?.close();tracker=null
@@ -134,9 +142,17 @@ async function connect(){
   const {projectRoot}=await importFile('tracker/project.mjs')
   if(!watch||watch.identity!==(await projectRoot(root)).worktree)throw Error('工作目录已更换')
   if(epoch!==mine)return
+  let restored=watch.restore
+  delete watch.restore
   const t=await openTracker(root,(s)=>{
    if(epoch!==mine||!watch||watch.paused)return
-   send('state',{...s,sources:[...watch.sources],watchReports:[...watch.reports]})
+   const checked=plan?.checked
+   if(checked&&(s.worktree!==checked.worktree||s.files[checked.entry]!==checked.hash)){
+    revokeRunner()
+    send('control','runner-off')
+   }
+   send('state',{...s,sources:[...watch.sources],watchReports:[...watch.reports],savedReview:restored})
+   restored=undefined
   },{reports,sources,intervalMs:3500,signal:control.signal})
   if(mine!==epoch){t.close();return}
   tracker=t
@@ -214,7 +230,9 @@ function initIPC(){
   }
   if(current!==epoch||service?.busy()||quitting)return {cancel:true}
   const switching=!!watch; drop();if(switching)send('control','disconnected')
-  watch={root,sources:restored,identity:identity.worktree,reports:[],paused:false}
+  let restore=null
+  try{restore=reviewStore.get(identity.worktree)}catch{restore={failed:true}}
+  watch={root,sources:restored,identity:identity.worktree,reports:restore?.report?[restore.report]:[],paused:false,restore}
   const mine=await connect()
   if(mine!==epoch)return {cancel:true}
   return {ok:true}
@@ -231,11 +249,79 @@ function initIPC(){
      if(r.canceled||current!==epoch)return {cancel:true}
      const rel=path.relative(watch.root,r.filePaths[0])
      if(!rel||rel.startsWith('..')||path.isAbsolute(rel)||!rel.toLowerCase().endsWith('.xml'))return {ok:false,error:'只能读取当前项目内的 XML 报告。'}
-     files=[rel]
+     files=[rel.split(path.sep).join('/')]
    }
+   revokeRunner();send('control','runner-off')
    const old=watch.reports;watch.reports=files
    try{await tracker.setReports(files)}catch(e){if(current===epoch)watch.reports=old;throw e}
    return {ok:true}
+ })
+ handle('review-history',async(tree,action,rows)=>{
+  if(!watch||watch.identity!==tree)return {ok:false,error:'请先选择当前项目。'}
+  if(action==='save')reviewStore.save(tree,rows,watch.reports[0])
+  else if(action==='clear')reviewStore.clear(tree)
+  else return {ok:false,error:'无效的留存操作。'}
+  return {ok:true}
+ })
+ handle('choose-runner',async(tree,automatic)=>{
+   if(!tracker||!watch||watch.identity!==tree||watch.paused||!watch.reports.length||runnerBusy||execution)return {ok:false,error:'请先跟踪一份项目报告，或等待当前检查结束。'}
+   const mine=epoch,version=grantVersion,report=watch.reports[0],root=watch.root
+   const same=()=>mine===epoch&&version===grantVersion&&watch?.identity===tree&&watch.reports[0]===report&&!quitting
+   runnerBusy=true
+   try{
+    const r=await dialog.showOpenDialog(win,{title:'选择已检查过的本机 Node.js 测试脚本',defaultPath:root,filters:[{name:'本机测试脚本',extensions:['mjs','cjs','js']}],properties:['openFile','dontAddToRecent']})
+    if(r.canceled||!same())return {cancel:true}
+    const {prepare}=await importFile('desktop/test-runner.mjs')
+    const checked=await prepare(root,r.filePaths[0],report)
+    if(!same()||checked.worktree!==tree)return {cancel:true}
+    const auto=automatic===true
+    const d=await dialog.showMessageBox(win,{type:'warning',title:'运行本机测试',defaultId:1,cancelId:1,noLink:true,
+      message:auto?'允许此项目自动运行指定测试？':'允许本轮运行指定测试？',
+      detail:`项目　${root}\n脚本　${checked.entry}\n读取报告　${report}\n\n${auto?'确认后立即运行，随后在跟踪的代码变化稳定时自动重跑。':'确认后立即运行，之后仅在你点击运行时重跑。'}每次最多运行两分钟。\n\n脚本和依赖以当前账户权限运行，可以读写文件和访问网络。请只授权可信项目。\n\n本次授权不会保存。发现入口内容变化、重新选择报告、切换项目、暂停跟踪或退出时撤销授权。`,
+      buttons:[auto?'允许自动运行':'允许手动运行','取消']})
+    if(d.response!==0||!same()||execution)return {cancel:true}
+    const state=await tracker.refresh()
+    if(!same()||execution)return {cancel:true}
+    if(!state?.complete||state.worktree!==tree||state.files[checked.entry]!==checked.hash)
+     return {ok:false,error:'无法确认测试入口与项目快照一致，请选择跟踪范围内的脚本并重新授权。'}
+    plan={checked,automatic:auto,lastAuto:'',triggers:[]}
+    return {ok:true,entry:checked.entry,automatic:auto}
+   }catch{return {ok:false,error:'不能使用此脚本，请选择已打开项目内、非链接的本机测试文件。'}}
+   finally{runnerBusy=false}
+ })
+ handle('stop-runner',tree=>{
+   if(tree!==watch?.identity)return {ok:false}
+   revokeRunner()
+   return {ok:true}
+ })
+ handle('run-checks',async(tree,revision,automatic)=>{
+   const saved=plan,mine=epoch
+   if(!saved||!tracker||!watch||watch.identity!==tree||execution||runnerBusy||watch.paused||
+      saved.checked.reportPath!==watch.reports[0]||(automatic&&!saved.automatic))return {ok:false,error:'请确认项目、报告与测试授权。'}
+   const controller=new AbortController()
+   execution=controller
+   try{
+    const {run}=await importFile('desktop/test-runner.mjs')
+    const current=await tracker.refresh()
+    if(mine!==epoch||saved!==plan||controller.signal.aborted)return {cancel:true}
+    if(!current?.complete||current.snapshot!==revision)return {ok:false,error:'运行前项目已变化，等待稳定后再试。'}
+    if(automatic){
+      const now=Date.now()
+      saved.triggers=saved.triggers.filter(t=>now-t<60000)
+      if(saved.lastAuto===revision||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
+      saved.triggers.push(now)
+    }
+    saved.lastAuto=revision
+    const result=await run(saved.checked,{signal:controller.signal})
+    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
+    await tracker.refresh()
+    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
+    return result
+   }catch(error){
+    if(controller.signal.aborted||mine!==epoch||saved!==plan)return {cancel:true}
+    revokeRunner()
+    return {ok:false,revoked:true,error:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
+   }finally{if(execution===controller)execution=null}
  })
  handle('connections',async tree=>isMac?(await getService()).list(tree):{ok:false,error:'此系统请使用本地报告。'})
  handle('change-connection',async request=>isMac?(await getService()).change(request):{ok:false,error:'此系统请使用本地报告。'})
@@ -272,6 +358,7 @@ async function boot(){
  session.defaultSession.setPermissionRequestHandler((_a,_b,grant)=>grant(false))
  session.defaultSession.setPermissionCheckHandler(()=>false)
  session.defaultSession.on('will-download',e=>e.preventDefault())
+ if(code){try{reviewStore.prune()}catch{}}
  initIPC();loadPreferences()
  Menu.setApplicationMenu(Menu.buildFromTemplate([
   ...(isMac?[{label:title,submenu:[{role:'about',label:'关于'+title},{type:'separator'},{role:'hide',label:'隐藏'},{role:'quit',label:'退出'}]}]:[]),
@@ -279,7 +366,7 @@ async function boot(){
   {label:'窗口',submenu:[{label:'最小化',role:'minimize'},{label:'关闭',role:'close'},{role:'quit',label:'退出'}]}
  ]))
  win=new BrowserWindow({title,width:1230,height:855,minWidth:760,minHeight:540,show:false,backgroundColor:code?'#f1f4f9':'#f2f6f4',
-  autoHideMenuBar:!isMac,icon:icon(),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,spellcheck:false,webviewTag:false,devTools:!app.isPackaged}})
+  autoHideMenuBar:!isMac,icon:icon(),webPreferences:{preload:path.join(__dirname,'preload.cjs'),backgroundThrottling:!code,sandbox:true,nodeIntegration:false,contextIsolation:true,spellcheck:false,webviewTag:false,devTools:!app.isPackaged}})
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
  win.webContents.on('render-process-gone',()=>{drop();app.quit()})
