@@ -332,7 +332,7 @@ function initIPC(){
    if(!same()||!state?.complete||Object.entries(checked.guarded).some(([file,hash])=>state.files[file]!==hash))return {ok:false,error:'构建配置有变化，请重新授权。'}
    const old=watch.reports
    watch.reports=[checked.reportPath]
-   try{await tracker.setReports(watch.reports)}catch(err){if(same())watch.reports=old;throw err}
+   try{await tracker.setReports(watch.reports,{expectNew:true})}catch(err){if(same())watch.reports=old;throw err}
    if(!same())return {cancel:true}
    plan={checked,automatic:true,smart:true,lastAuto:'',triggers:[]}
    return {ok:true,entry:checked.entry,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,automatic:true,smart:true,kind}
@@ -398,7 +398,7 @@ function initIPC(){
     if(selected!==report){
      const old=watch.reports
      watch.reports=[report];selected=report
-     try{await tracker.setReports(watch.reports)}catch(e){if(same())watch.reports=old;throw e}
+     try{await tracker.setReports(watch.reports,{expectNew:true})}catch(e){if(same())watch.reports=old;throw e}
      if(!same()||execution)return {cancel:true}
     }
     plan={checked,automatic:auto,smart,lastAuto:'',triggers:[]}

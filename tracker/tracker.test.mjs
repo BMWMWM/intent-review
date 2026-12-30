@@ -475,3 +475,28 @@ test('打开 Codex 工作区的项目推荐任务不会污染本轮要求，只�
   }
   assert.equal(hook(header+root,'claude')?.type,'prompt')
 })
+
+test('新授权的首次输出路径可以等候，格式错误、删除与普通缺失仍有提示',async t=>{
+  const {open,file}=await fixture(t)
+  const tracker=await open()
+  const output='first.xml'
+  let state=await tracker.setReports([output])
+  assert.ok(state.warnings.length)
+  state=await tracker.setReports([output],{expectNew:true})
+  assert.deepEqual(state.pendingReports,[output])
+  assert.deepEqual(state.warnings,[])
+  await writeFile(file(output),'这不是测试报告')
+  state=await tracker.refresh()
+  assert.ok(state.warnings.length)
+  assert.deepEqual(state.pendingReports,[])
+  await rm(file(output))
+  await tracker.setReports([output],{expectNew:true})
+  await writeFile(file(output),xml)
+  state=await tracker.refresh()
+  assert.equal(state.reports.length,1)
+  assert.deepEqual(state.pendingReports,[])
+  await rm(file(output))
+  state=await tracker.refresh()
+  assert.ok(state.warnings.length)
+  assert.deepEqual(state.pendingReports,[])
+})

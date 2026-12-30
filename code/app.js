@@ -221,6 +221,7 @@ function refreshRunStatus(){
 }
 function currentStatus(){
  if(paused)return '跟踪已暂停，已停止测试授权。'
+ if(executing&&project?.pendingReports?.length)return '测试运行中，正在等待首份报告…'
  if(executing)return '正在运行已授权的脚本，等待真实结果…'
  if(recheckTimer)return pendingReason
  if(runText)return runText

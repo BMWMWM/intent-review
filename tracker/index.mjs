@@ -34,6 +34,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   let inbox = [], hookRefresh = false
   const interval = options.intervalMs === 0 ? 0 : Math.max(2000,Number(options.intervalMs) || 3000)
   let reports = unique(options.reports ?? [],12)
+  let expected=new Set()
   let sources = new Set()
   let stop, closed = false, timer, epoch = 0, lastDigest, base, bridgeWarning = false
   let eventSize = 0, dropped = false, lastState
@@ -73,7 +74,7 @@ export async function openTracker(root, onUpdate, options = {}) {
       warn('工作目录已变化或无法读取，请重新选择项目。')
       state = {root:project.root,worktree:project.worktree,git:false,branch:'',commit:'',snapshot:'',complete:false,files:{},changes:[]}
     }
-    const selected = []
+    const selected = [],pendingReports=[]
     let total = 0
     for (const file of reports) {
       guard()
@@ -81,14 +82,24 @@ export async function openTracker(root, onUpdate, options = {}) {
         const report = await reportFile(project,file,guard)
         if ((total += Buffer.byteLength(report.xml)) > 8*MiB) { warn('已选回执总量超过 8 MB，部分回执未读取。'); break }
         selected.push(report)
-      } catch { guard(); warn('部分回执未获授权、已移除或格式不支持。请检查项目内的普通 JUnit 文件，单份不超过 2 MB。') }
+        expected.delete(file)
+      } catch (err) {
+        guard()
+        // A new destination does not exist until the first run publishes it.
+        // A malformed file, blocked path or deleted previous report is different.
+        if(err.code==='ENOENT'&&expected.has(file))pendingReports.push(file)
+        else {
+          expected.delete(file)
+          warn('部分回执未获授权、已移除或格式不支持。请检查项目内的普通 JUnit 文件，单份不超过 2 MB。')
+        }
+      }
     }
     guard()
-    return {...state,listening:!!stop && sources.size>0,reports:selected,warnings:[...warnings],events:events.slice(),checkedAt:new Date().toISOString()}
+    return {...state,listening:!!stop && sources.size>0,reports:selected,pendingReports,warnings:[...warnings],events:events.slice(),checkedAt:new Date().toISOString()}
   }
 
   function publish(state, force) {
-    const key = digest(JSON.stringify([state.snapshot,state.complete,state.changes,state.warnings,
+    const key = digest(JSON.stringify([state.snapshot,state.complete,state.changes,state.warnings,state.pendingReports,
       state.reports.map(r => [r.path,r.hash,r.mtimeMs]),state.events.map(e => e.id)]))
     lastState = state
     if (force || key !== lastDigest) {
@@ -223,8 +234,11 @@ export async function openTracker(root, onUpdate, options = {}) {
     return refresh()
   }
 
-  function setReports(values) {
-    reports = unique(values,12)
+  function setReports(values,{expectNew=false}={}) {
+    const next=unique(values,12)
+    const known=new Set(lastState?.reports?.map(r=>r.path))
+    expected=new Set(expectNew?next.filter(file=>!known.has(file)):[])
+    reports=next
     ++epoch
     return refresh()
   }
