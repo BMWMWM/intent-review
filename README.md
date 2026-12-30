@@ -5,6 +5,17 @@
 - **改稿校对助手**　对照原稿、改稿和修改要求，发现数字、条件、责任人和承诺的变化。可以只恢复改错的一处。
 - **编程验收助手**　把开发要求与实际测试结果对应起来，找出失败、漏测或改代码后需要重跑的项目。
 
+## 在 Mac 上接入 Codex
+
+**编程验收助手 v0.2.0** 支持一键接入 Codex、Cursor、Claude Code 和 Qwen Code。已安装 v0.1.0 的用户先复制要保留的记录、完全退出旧版，再用下方 Mac 新包替换原应用。替换时尽量保持应用路径不变。无需更换改稿校对助手。
+
+1. 点 **接入开发工具 → 选择文件夹**，选择 Codex 打开的同一个项目根目录。
+2. 在 Codex 一行点 **一键接入 → 确认接入**。助手合并项目通知配置，无需手改文件。
+3. 回到 Codex，打开 **设置 → Hooks**，核对并信任本助手的命令。新开一个本地对话，把助手提供的验证语句发过去。
+4. 看到 **已收到 Codex 的新指令** 后点 **查看开发记录**。只想试连可以忽略这条指令，正式要求需核对后加入清单。
+
+[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/intent-code-macos-arm64.zip)
+
 ## 下载安装
 
 直接点击对应系统的下载链接。**第一次使用建议先试改稿校对，内置示例约一分钟就能走完。**
@@ -12,9 +23,9 @@
 | 应用 | Mac · Apple 芯片 | Windows · x64 | 图文说明 |
 | --- | --- | --- | --- |
 | 改稿校对助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-windows-x64.zip) | [如何核对和恢复文稿](docs/text-guide.md) |
-| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
+| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
 
-[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/order-example.zip) · [全部下载与版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.1.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/SHA256SUMS.txt)
+[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/order-example.zip) · [全部下载与版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.2.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/SHA256SUMS.txt)
 
 1. **Mac** 使用 Apple 芯片和 macOS 13 或以上版本。双击 ZIP 解压，打开同名应用。需要接入编程客户端时，先把应用移到固定位置，避免以后配置路径失效。
 2. **Windows** 右键选择“全部解压”。打开解压后的文件夹，运行同名 `.exe`，保留旁边的文件和目录。
@@ -35,7 +46,7 @@
 
 ## 试一次编程验收
 
-**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
+**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.2.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
 
 **想验证修复是否有效？** 按[订单练习教程](docs/code-guide.md)在练习副本里登记“导出保留部门筛选”，跟踪报告、绑定同名用例，自己执行测试，修正一行代码再运行一次。完成后会看到下面的结果。只有这个练习的重跑环节需要 Node.js。
 
@@ -45,7 +56,7 @@
 
 ## 使用边界
 
-- **保留结果。** 完全退出会清除本轮文稿、清单和证据，退出前请复制需要保留的内容。设置可以保留。
+- **保留结果。** 完全退出会清除本轮文稿、清单和证据，退出前请复制需要保留的内容。一键接入会保留本机授权记录和项目级通知配置。重新选择原项目时，若配置和应用路径未变，可自动恢复接收。停用或移除请在“接入工具”中操作。
 - **保护资料。** 默认不读取历史会话、剪贴板历史或整台电脑。只选择允许读取的项目和文本。文件名过滤及内容遮盖无法识别所有敏感信息，请先脱敏。
 - **按需启用模型。** 本地规则可以独立工作。只有在设置中选择本机 Ollama 后，主动点击模型功能才会向该服务提交当次材料。请确认本机服务可信且已关闭云端功能。
 - **理解验证范围。** 编程助手不会替你执行仓库里的命令。测试报告和文件快照只能说明已关联的检查，业务预期和用例质量仍需由人确认。客户端事件按公开协议用合成输入验证，具体版本请先用练习项目检查。
