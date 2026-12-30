@@ -72,7 +72,7 @@ export function connector({context,command,userData,confirm}){
   const values=await Promise.all(hookSources.map(async source=>{
    const {item,plan}=await detail(ctx,source)
    const {state,managed,message,revision,events}=plan
-   return {source,path:paths[source],state,message,managed:!!managed,revision,events,
+   return {source,path:paths[source],state,message,feedbackReady:!!plan.feedbackReady,managed:!!managed,revision,events,
      known:!!found[source],remembered:!!item.auto&&revision===item.revision&&state==='ready'&&item.command===command}
   }))
   await valid(ctx)

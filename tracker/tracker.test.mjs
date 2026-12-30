@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { openTracker } from './index.mjs'
 import { setup } from './setup.mjs'
 import { fromHook } from './cli.mjs'
-import { send } from './bridge.mjs'
+import { feedbackJSON, send } from './bridge.mjs'
 import { projectRoot } from './project.mjs'
 
 const execute = promisify(execFile)
@@ -185,10 +185,10 @@ test('C04 C19 C21 C22 两种官方事件协议只接收本轮，按工作目录�
   assert.equal((await cli(['prompt'],'本轮要求')).code,1)
 })
 
-test('只生成项目异步配置，正确处理带引号和空格的目录', () => {
+test('错误通知保持异步，正确处理带引号和空格的目录', () => {
   for (const source of ['claude','qwen']) {
     const {hooks} = JSON.parse(setup(source,"/tmp/甲 ' 乙","'/应用' --bridge"))
-    const item = hooks.UserPromptSubmit[0].hooks[0]
+    const item = hooks.StopFailure[0].hooks[0]
     assert.equal(item.async,true)
     assert.equal(item.command,"('/应用' --bridge hook --source " + source + " --project '/tmp/甲 '\\'' 乙') >/dev/null 2>&1 || :")
     assert.ok(hooks.StopFailure)
@@ -392,14 +392,17 @@ test('Cursor 桌面事件限定单根项目，不读取附件、历史、其他�
   assert.equal(tracker.state.events.length,4)
 })
 
-test('Codex 只等待结束通知，符合中断超时限制，Cursor 转发失败也允许提交且不续跑',socketOnly,async()=>{
+test('Codex 和 Claude 仅同步提交和结束，中断保持异步，Cursor 转发失败也允许提交且不续跑',socketOnly,async()=>{
   const root="/tmp/甲 ' 乙"
   const codex=JSON.parse(setup('codex',root,"'/不存的应用' --bridge"))
   assert.deepEqual(Object.keys(codex.hooks),['UserPromptSubmit','Stop','Interrupt'])
-  assert.equal(codex.hooks.UserPromptSubmit[0].hooks[0].async,true)
-  assert.equal(codex.hooks.Interrupt[0].hooks[0].async,true)
-  assert.equal(codex.hooks.Stop[0].hooks[0].async,false)
-  assert.ok(codex.hooks.Stop[0].hooks[0].timeout<=4)
+  for(const client of [codex,JSON.parse(setup('claude',root,"'/不存的应用' --bridge"))]){
+    assert.equal(client.hooks.UserPromptSubmit[0].hooks[0].async,false)
+    assert.equal(client.hooks.UserPromptSubmit[0].hooks[0].timeout,4)
+    assert.equal(client.hooks.Interrupt[0].hooks[0].async,true)
+    assert.equal(client.hooks.Stop[0].hooks[0].async,false)
+    assert.equal(client.hooks.Stop[0].hooks[0].timeout,155)
+  }
   assert.ok(codex.hooks.Interrupt[0].hooks[0].timeout<=3)
   const cursor=JSON.parse(setup('cursor',root,"'/不存的应用' --bridge"))
   assert.equal(cursor.version,1)
@@ -438,7 +441,7 @@ test('结束通知入队即应答，切换报告或其他来源不会漏记，�
   assert.deepEqual(tracker.state.events.map(e=>e.taskId),['one','two'])
 })
 
-test('执行生成的 Codex 通知命令只记录本轮，结束始终返回空对象',socketOnly,async t=>{
+test('未开启双向反馈时，Codex 提交和停止都只记录本轮并返回空对象',socketOnly,async t=>{
   const {east,open}=await fixture(t)
   const tracker=await open({sources:['codex']})
   const {hooks}=JSON.parse(setup('codex',east,"'"+process.execPath+"' '"+cliPath+"'"))
@@ -451,7 +454,7 @@ test('执行生成的 Codex 通知命令只记录本轮，结束始终返回空�
     }))
     const {stdout,stderr}=await done
     assert.equal(stderr,'')
-    assert.equal(stdout,name==='Stop'?'{}\n':'')
+    assert.equal(stdout,'{}\n')
   }
   await hook('UserPromptSubmit',{prompt:'导出带日期'})
   await hook('Stop',{last_assistant_message:'已结束'})
@@ -499,4 +502,106 @@ test('新授权的首次输出路径可以等候，格式错误、删除与普�
   state=await tracker.refresh()
   assert.ok(state.warnings.length)
   assert.deepEqual(state.pendingReports,[])
+})
+
+const guidance={hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'请在完成后附上【提交验收 ABCD1234】。'}}
+const retry={decision:'block',reason:'用例 tests/OrderTest.java 未通过。\n请核对临界值，完成后提交验收。'}
+async function invokeHook(project,source,name,extra={},command="'"+process.execPath+"' '"+cliPath+"'"){
+  const entry=JSON.parse(setup(source,project,command)).hooks[name][0].hooks[0]
+  const done=execute('/bin/sh',['-c',entry.command],{cwd:project,timeout:5000})
+  done.child.stdin.on('error',()=>{})
+  done.child.stdin.end(JSON.stringify({cwd:project,hook_event_name:name,session_id:'thread',
+    ...(source==='codex'?{turn_id:'turn'}:{}),...extra}))
+  const {stdout,stderr}=await done
+  assert.equal(stderr,'')
+  if(entry.async){assert.equal(stdout,'');return}
+  const result=JSON.parse(stdout)
+  assert.equal(stdout,JSON.stringify(result)+'\n')
+  return result
+}
+
+for(const source of ['codex','claude'])test(source+' 原事件只读脱敏，提交可加引导，停止可回传一次，续跑后仍会转交',socketOnly,async t=>{
+  const {open,east,file}=await fixture(t)
+  const native=[]
+  const tracker=await open({sources:[source],feedback:async event=>{
+    native.push(event)
+    if(event.type==='prompt')return guidance
+    if(event.type==='error')return new Promise(()=>{})
+    if(event.stopHookActive)return null
+    return retry
+  }})
+  const script=file('noisy.mjs')
+  const cli=new URL('./cli.mjs',import.meta.url).href
+  await writeFile(script,'import {runCli} from '+JSON.stringify(cli)+'\n'+
+    'console.log("意外启动日志"); console.warn("警告");\n'+
+    'process.exitCode=await runCli(process.argv.slice(2));console.log(JSON.stringify({decision:"block",reason:"噪声"}))')
+  const hook=(name,extra)=>invokeHook(east,source,name,extra,"'"+process.execPath+"' '"+script+"'")
+  assert.deepEqual(await hook('UserPromptSubmit',{prompt:'核对导出 密码=纸舟样例739',transcript_path:'不可读取.jsonl'}),guidance)
+  assert.deepEqual(await hook('Stop',{last_assistant_message:'完成，令牌=纸舟样例739',stop_hook_active:false}),retry)
+  assert.deepEqual(await hook('Stop',{last_assistant_message:'已修复',stop_hook_active:true}),{})
+  await hook('Interrupt')
+  await tracker.refresh()
+  assert.deepEqual(native.map(e=>e.type),['prompt','stop','stop','error'])
+  assert.deepEqual(native.map(e=>e.stopHookActive),[false,false,true,false])
+  assert.equal(native[0].text,'核对导出 ［已遮盖］')
+  assert.equal(native[1].text,'完成，［已遮盖］')
+  assert.equal(native[0].source,source)
+  assert.equal(native[0].sessionId,'thread')
+  assert.equal(native[0].taskId,source==='codex'?'turn':'')
+  assert.ok(native.every(e=>Object.isFrozen(e)&&Object.isFrozen(e.paths)&&Object.isFrozen(e.files)&&Object.isFrozen(e.bindings)))
+  assert.deepEqual(native.map(e=>e.id),tracker.state.events.map(e=>e.id))
+  assert.doesNotMatch(JSON.stringify([native,tracker.state.events]),/纸舟样例739|不可读取|ABCD1234|噪声|OrderTest/)
+})
+
+test('慢反馈不会卡住事件发布，撤销再开启来源也拒绝旧结果',socketOnly,async t=>{
+  const {open,east}=await fixture(t)
+  let unblock,started
+  const ready=new Promise(resolve=>{started=resolve})
+  const tracker=await open({sources:['codex','qwen'],feedback:async e=>{
+    if(e.type==='prompt')throw Error('不允许显示异常日志')
+    started()
+    return new Promise(resolve=>{unblock=resolve})
+  }})
+  assert.deepEqual(await invokeHook(east,'codex','UserPromptSubmit',{prompt:'新要求'}),{})
+  const stop=invokeHook(east,'codex','Stop')
+  await ready
+  const state=await tracker.refresh()
+  assert.deepEqual(state.events.map(e=>e.type),['prompt','stop'])
+  await tracker.setSources(['qwen'])
+  await tracker.setSources(['codex','qwen'])
+  unblock(retry)
+  assert.deepEqual(await stop,{})
+  await invokeHook(east,'qwen','Stop')
+  await tracker.refresh()
+  assert.equal(tracker.state.events.length,3)
+})
+
+test('停止反馈等待可超过旧版 1.2 秒，提示超时则放行且不漏记录',socketOnly,async t=>{
+  const {open,east}=await fixture(t)
+  const tracker=await open({sources:['codex'],feedback:async e=>{
+    if(e.type==='prompt')return new Promise(()=>{})
+    await new Promise(resolve=>setTimeout(resolve,1450))
+    return retry
+  }})
+  const [first,second]=await Promise.all([
+    invokeHook(east,'codex','UserPromptSubmit',{prompt:'核对'}),
+    invokeHook(east,'codex','Stop')
+  ])
+  assert.deepEqual(first,{})
+  assert.deepEqual(second,retry)
+  assert.equal((await tracker.refresh()).events.length,2)
+})
+
+test('反馈只接受对应阶段的受限纯文本，不转交密钥、脚本、绝对路径、其他钩子控制或原始输出',()=>{
+  assert.deepEqual(JSON.parse(feedbackJSON('stop',retry)),retry)
+  assert.deepEqual(JSON.parse(feedbackJSON('prompt',guidance)),guidance)
+  for(const bad of [null,false,'原始输出',[],guidance,{decision:'allow',reason:'继续'},{...retry,stdout:'日志'},
+    ...['','仅文本'.repeat(550),'文档\u0000段','运行 $(echo 1)','令牌=虚构口令','读取 /Users/demo/private','读取 ../private',
+      '输出 <script>','ordinary logs'].map(reason=>({decision:'block',reason}))]){
+    assert.equal(feedbackJSON('stop',bad),'{}')
+  }
+  for(const bad of [retry,{...guidance,decision:'block'},{hookSpecificOutput:{...guidance.hookSpecificOutput,hookEventName:'Stop'}},
+    {hookSpecificOutput:{...guidance.hookSpecificOutput,additionalContext:'密码=虚构凭据'}}]){
+    assert.equal(feedbackJSON('prompt',bad),'{}')
+  }
 })

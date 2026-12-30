@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, isAbsolute } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { digest, MiB, projectRoot } from './project.mjs'
-import { hookTemplate, setup } from './setup.mjs'
+import { feedbackSources, hookTemplate, setup } from './setup.mjs'
 
 export const paths = Object.freeze({
   codex: '.codex/hooks.json',
@@ -86,10 +86,12 @@ function plan(ctx, snapshot, command, previous, removing) {
   const {source, root, project} = ctx
   const desired = JSON.parse(setup(source,root,command)).hooks
   const manual = [desired, JSON.parse(setup(source,root,command,true)).hooks]
-  if (source === 'codex') manual.push(JSON.parse(setup(source,root,command,2)).hooks)
+  if (feedbackSources.includes(source)) {
+    for (const version of [2,3]) manual.push(JSON.parse(setup(source,root,command,version)).hooks)
+  }
   const events = Object.keys(desired)
   if (previous && (previous.source !== source || previous.worktree !== project.worktree ||
-      (previous.template !== undefined && previous.template !== hookTemplate) ||
+      (previous.template !== undefined && ![2,3,hookTemplate].includes(previous.template)) ||
       typeof previous.command !== 'string' || !Array.isArray(previous.events) ||
       !Array.isArray(previous.created) || !previous.events.every(e => events.includes(e)) ||
       !previous.created.every(e => previous.events.includes(e)))) changed()
@@ -105,7 +107,7 @@ function plan(ctx, snapshot, command, previous, removing) {
   if (!object(data.hooks)) invalid()
 
   const added = [], updated = [], owned = [], created = []
-  let manualOldStop = false
+  let manualOldHook = false
   // Whole groups are appended independently. Never claim an existing manual
   // entry, or rewrite a group the user has extended with their own commands.
   for (const event of events) {
@@ -127,7 +129,7 @@ function plan(ctx, snapshot, command, previous, removing) {
         if (handlers.some(h => typeof h.command === 'string' &&
             /\bhook\s+--source\b|--bridge\s+hook\b/.test(h.command))) ambiguous()
         continue
-      } else if (source === 'codex' && event === 'Stop' && !equal(entry,desired[event][0])) manualOldStop = true
+      } else if (feedbackSources.includes(source) && !equal(entry,desired[event][0])) manualOldHook = true
       if (match !== -1) ambiguous()
       match = i
     }
@@ -157,10 +159,10 @@ function plan(ctx, snapshot, command, previous, removing) {
   const complete = !added.length && !updated.length && !versionMissing
   const state = complete ? 'ready' : added.length === events.length ? 'missing' : 'partial'
   const managed = owned.length > 0
-  const message = complete && manualOldStop ? '已保留手动配置。建议手动更新旧版结束通知，并在 Codex 中重新审核。'
+  const message = complete && manualOldHook ? '已保留旧版手动通知。如需回传验收反馈，请手动更新对应命令并在开发工具中重新审核。'
     : complete ? (managed ? '项目配置已就绪。' : '已找到匹配的手动配置，无需重复添加。')
-    : source === 'codex' && updated.includes('Stop') && previous.command === command ?
-      '确认后更新助手添加的结束通知，并补齐缺少的通知。请在 Codex 中重新审核变更项，再新开本地对话。'
+    : feedbackSources.includes(source) && updated.length && previous.command === command ?
+      '确认后更新助手添加的通知，支持回传验收反馈。请在开发工具中重新审核变更项，再新开本地对话。'
     : updated.length ? '助手位置有变化，确认后更新原有命令并补齐缺少的事件。'
     : state === 'partial' ? '已有部分配置，确认后补齐缺少的内容。'
     : snapshot.before ? '确认后追加助手命令，保留已有设置。' : '确认后在当前项目创建配置文件。'
@@ -175,7 +177,7 @@ function plan(ctx, snapshot, command, previous, removing) {
   }
   return {receipt, output:complete ? undefined : data, info:{
     state, message, path:paths[source], revision:snapshot.revision, exists:!!snapshot.before,
-    events, managed, added, updated
+    events, managed, added, updated, feedbackReady:complete&&!manualOldHook&&feedbackSources.includes(source)
   }}
 }
 

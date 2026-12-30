@@ -1,10 +1,33 @@
 import { createServer, connect } from 'node:net'
 import { lstat, mkdir, unlink } from 'node:fs/promises'
 
-import { hookSources } from './setup.mjs'
+import { feedbackSources, hookSources } from './setup.mjs'
 
 export const sources = Object.freeze(['manual',...hookSources])
 const maxRequest = 128 * 1024
+const feedbackType = e => feedbackSources.includes(e.source) && ['prompt','stop'].includes(e.type)
+const maxReply = 8192
+// Neither a native callback nor a local socket can supply arbitrary hook
+// controls. Construct a new object with only the fields for this exact event.
+export function feedbackJSON(type,value) {
+  const exact = (obj,keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+    keys.every(key => Object.hasOwn(obj,key)) && Object.keys(obj).length === keys.length
+  const valid = text => typeof text === 'string' && text.length <= 1500 && mask(text) === text &&
+    /\p{Script=Han}/u.test(text) &&
+    /^[\p{Script=Han}a-zA-Z0-9 \n，。！？、：；（）《》【】「」“”‘’·…—～,.!?:;()\[\]_'"+=#%\/-]+$/u.test(text) &&
+    !/(?:^|[^\p{L}\p{N}_-])\/|\.\.\/|:\/|\b(?:bash|sh|zsh|cmd|powershell|curl|wget)\s/iu.test(text)
+  if (type === 'prompt' && exact(value,['hookSpecificOutput'])) {
+    const out = value.hookSpecificOutput
+    if (exact(out,['hookEventName','additionalContext']) && out.hookEventName === 'UserPromptSubmit' &&
+        valid(out.additionalContext)) {
+      return JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:out.additionalContext}})
+    }
+  }
+  if (type === 'stop' && exact(value,['decision','reason']) && value.decision === 'block' && valid(value.reason)) {
+    return JSON.stringify({decision:'block',reason:value.reason})
+  }
+  return '{}'
+}
 const unavailable = () => new Error('请先打开对应项目并启用此来源。')
 async function address(project, create) {
   if (!process.getuid) throw unavailable()
@@ -16,7 +39,7 @@ async function address(project, create) {
   return dir + '/' + project.worktree.slice(0,40) + '.sock'
 }
 
-// A single length-limited request and one non-sensitive acknowledgement.
+// A single length-limited request and one bounded acknowledgement or reply.
 // Application and CLI communicate only through a per-user Unix socket.
 export async function listen(project, isAllowed, receive) {
   const file = await address(project,true)
@@ -37,8 +60,8 @@ export async function listen(project, isAllowed, receive) {
       try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return socket.destroy() }
       if (data?.worktree !== project.worktree || !isAllowed(data.source)) return socket.end('off')
       if (data.type === 'available') return socket.end('ready')
-      // Client hooks resolve as soon as the validated event is in memory.
-      // Manual commands still wait for their evidence checks.
+      // Only the two synchronous clients can wait for a native response.
+      if (feedbackType(data)) socket.setTimeout(data.type === 'stop' ? 140000 : 2600)
       receive(data).then(ok => socket.end(ok), () => socket.end('invalid'))
     })
   })
@@ -77,12 +100,18 @@ export async function send(project, event) {
   if (Buffer.byteLength(data) > maxRequest) throw unavailable()
   return new Promise((resolve,reject) => {
     const socket = connect(file,() => socket.write(data))
-    socket.setTimeout(event.source === 'manual' ? 10000 : 1200, () => socket.destroy())
+    const feedback = feedbackType(event)
+    const timeout = feedback ? (event.type === 'stop' ? 145000 : 2900) : event.source === 'manual' ? 10000 : 1200
+    socket.setTimeout(timeout, () => socket.destroy())
     socket.on('error',() => reject(unavailable()))
     let response = ''
+    socket.setEncoding('utf8')
     socket.on('data', chunk => {
       response += chunk
-      if (response.length > 64) socket.destroy()
+      if (Buffer.byteLength(response) > (feedback ? maxReply : 64)) {
+        response = ''
+        socket.destroy()
+      }
     })
     socket.on('close',() => resolve(response))
   })

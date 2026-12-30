@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './project.mjs'
-import { codexStop, listen, mask, sources as allowedSources } from './bridge.mjs'
+import { codexStop, feedbackJSON, listen, mask, sources as allowedSources } from './bridge.mjs'
+import { feedbackSources } from './setup.mjs'
 
 const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
 function id(value) {
@@ -39,6 +40,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   let stop, closed = false, timer, epoch = 0, lastDigest, base, bridgeWarning = false
   let eventSize = 0, dropped = false, lastState
   let queue = Promise.resolve()
+  const waiting = new Map()
   const allowed = source => !closed && sources.has(source)
   function serialize(work) {
     const revision = epoch
@@ -170,6 +172,29 @@ export async function openTracker(root, onUpdate, options = {}) {
     return confirmed ? 'confirmed' : 'unknown'
   }
 
+  // The renderer queue never waits for a test. Native feedback has a separate
+  // deadline and is abandoned on revocation, including a rapid off/on cycle.
+  async function feedback(event) {
+    const {source,type} = event
+    if (typeof options.feedback !== 'function' || !feedbackSources.includes(source) ||
+        !event.sessionId || (source === 'codex' && !event.taskId)) return 'ok'
+    const readonly = Object.freeze({...event,files:Object.freeze({}),
+      paths:Object.freeze([]),bindings:Object.freeze([])})
+    const task = Promise.resolve().then(() => allowed(source) ? options.feedback(readonly) : null)
+      .catch(() => null)
+    if (type === 'error') return 'ok'
+    let release
+    const cancel = new Promise(resolve => { release = () => resolve(null) })
+    waiting.set(release,source)
+    const timer = setTimeout(release,type === 'stop' ? 139000 : 2400)
+    timer.unref()
+    try {
+      const response = await Promise.race([task,cancel])
+      return allowed(source) ? feedbackJSON(type,response) : '{}'
+    } catch { return '{}' }
+    finally { clearTimeout(timer); waiting.delete(release) }
+  }
+
   async function receive(data) {
     const {type,source} = data
     if (!allowed(source) || !['stop','prompt','error','begin','change','report'].includes(type)) invalid()
@@ -180,17 +205,17 @@ export async function openTracker(root, onUpdate, options = {}) {
       text:mask(data.text),paths:[],bindings:[],confirmedVersion:false,complete:false
     }
     if (type === 'prompt' && !event.text) invalid()
+    if (feedbackSources.includes(source)) event.stopHookActive = type === 'stop' && data.stopHookActive === true
     if (source === 'codex' && type === 'stop' && event.sessionId && event.taskId && data.proposed) {
       const {proposed} = codexStop(event.text)
       if (proposed && proposed === data.proposed) event.proposed = proposed
     }
     if (source !== 'manual') {
-      // Acknowledge the validated event before any filesystem work. Multiple
-      // hooks arriving during the same scan share one subsequent refresh.
+      // Multiple hooks arriving during the same scan share one subsequent refresh.
       inbox.push(event)
       if (inbox.length > 250) { inbox.shift(); dropped = true }
       if (!hookRefresh) { hookRefresh = true; void refresh(false) }
-      return 'ok'
+      return feedback(event)
     }
     return serialize(async guard => {
       const state = await collect(guard)
@@ -220,6 +245,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     for (const value of next) if (!allowedSources.includes(value)) invalid()
     ++epoch
     if (!next.has('manual')) pending.clear()
+    for (const [release,source] of waiting) if (!next.has(source)) release()
     inbox = inbox.filter(event => next.has(event.source))
     sources = next
     bridgeWarning = false
@@ -248,6 +274,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     signal?.removeEventListener('abort',close)
     ++epoch
     clearTimeout(timer)
+    for (const release of waiting.keys()) release()
     stop?.()
     cache.clear()
     sources.clear()

@@ -2,9 +2,10 @@
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
+import { writeSync } from 'node:fs'
 import { projectRoot, relativeName, MiB } from './project.mjs'
-import { codexStop, mask, send } from './bridge.mjs'
-import { hookSources } from './setup.mjs'
+import { codexStop, feedbackJSON, mask, send } from './bridge.mjs'
+import { feedbackSources, hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
 
@@ -67,6 +68,7 @@ export function fromHook(project, source, data) {
   }
   if (data.hook_event_name === 'Stop') {
     const reply = data.last_assistant_message
+    if (feedbackSources.includes(source)) event.stopHookActive = data.stop_hook_active === true
     return {...event,type:'stop',...(source === 'codex' ? codexStop(reply) : {text:mask(reply)})}
   }
   if ((source !== 'codex' && data.hook_event_name === 'StopFailure') ||
@@ -81,10 +83,12 @@ export async function runCli(args) {
   try {
     const str = {type:'string'}
     const {values:v} = parseArgs({args:rest,options:{
-      project:str,session:str,task:str,source:str,run:str,report:str,
+      project:str,session:str,task:str,source:str,run:str,report:str,feedback:str,
       path:{...str,multiple:true},bind:{...str,multiple:true}
     }})
     if (!v.project || (hook && !path.isAbsolute(v.project))) throw new Error()
+    if (v.feedback !== undefined && (!hook || !feedbackSources.includes(v.source) ||
+        !['prompt','stop'].includes(v.feedback))) throw new Error()
     const project = await projectRoot(v.project)
     let event
     // The client can still invoke its script after app-side revocation.
@@ -96,7 +100,15 @@ export async function runCli(args) {
     }
     if (hook) {
       event = fromHook(project,v.source,JSON.parse(await stdin(MiB,1500)))
-      if (event) await send(project,event)
+      if (!event || (v.feedback && event.type !== v.feedback && event.type !== 'error')) return 0
+      const received = await send(project,event)
+      if (feedbackSources.includes(v.source) && event.type !== 'error' && received.startsWith('{')) {
+        const json = feedbackJSON(event.type,JSON.parse(received))
+        // Electron exits immediately after runCli. Flush only a checked
+        // envelope to the private pipe provided by the managed shell command.
+        if (v.feedback) writeSync(3,'IR:'+json)
+        else if (json !== '{}') writeSync(1,json+'\n')
+      }
       return 0
     }
     if (v.source || !['prompt','change','begin','report'].includes(type)) throw new Error()

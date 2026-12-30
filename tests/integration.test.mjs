@@ -178,27 +178,28 @@ integration('兼容 v0.1.0 的四种手动配置，保持原样且不认领',asy
  }
 })
 
-integration('同一路径的旧版 Codex 接入只更新托管的结束通知，升级前后均可单独移除',async t=>{
-  const f=await fixture(t)
+for(const source of ['codex','claude'])integration(source+' 旧托管模板只更新提交和结束通知，升级前后均可单独移除',async t=>{
+  const f=await fixture(t,source)
   const custom={hooks:{Stop:[{hooks:[{type:'command',command:'保留原有命令'}]}]},metadata:'保留'}
-  for(const upgrade of [true,false]){
+  for(const version of [2,3])for(const upgrade of [true,false]){
     await f.write(custom)
     const receipt=await f.install()
-    delete receipt.template
-    const old=await f.read()
-    old.hooks.Stop[1].hooks[0].async=true
+    if(version===2)delete receipt.template
+    else receipt.template=version
+    const expected=await f.read()
+    const old=JSON.parse(setup(source,f.root,command,version))
+    old.metadata=custom.metadata
+    old.hooks.Stop.unshift(custom.hooks.Stop[0])
     await f.write(old)
     const plan=await f.inspect(receipt)
     assert.equal(plan.state,'partial')
     assert.equal(plan.managed,true)
     assert.match(plan.message,/重新审核/)
     assert.deepEqual(plan.added,[])
-    assert.deepEqual(plan.updated,['Stop'])
+    assert.deepEqual(plan.updated,['UserPromptSubmit','Stop'])
     assert.deepEqual(await f.read(),old)
     if(upgrade){
       const next=await f.install(receipt)
-      const expected=structuredClone(old)
-      expected.hooks.Stop[1].hooks[0].async=false
       assert.deepEqual(await f.read(),expected)
       assert.equal((await f.inspect(next)).state,'ready')
       assert.deepEqual(await f.install(next),next)
@@ -208,10 +209,10 @@ integration('同一路径的旧版 Codex 接入只更新托管的结束通知，
   }
 })
 
-integration('旧版手动 Codex 配置不认领，用户改过的托管命令不覆盖',async t=>{
-  const f=await fixture(t)
-  const old=structuredClone(f.generated)
-  old.hooks.Stop[0].hooks[0].async=true
+for(const source of ['codex','claude'])integration(source+' 旧版手动配置不认领，用户改过的托管命令不覆盖',async t=>{
+  const f=await fixture(t,source)
+  for(const version of [2,3]){
+  const old=JSON.parse(setup(source,f.root,command,version))
   await f.write(old)
   const plan=await f.inspect()
   assert.equal(plan.state,'ready')
@@ -220,18 +221,19 @@ integration('旧版手动 Codex 配置不认领，用户改过的托管命令不
   assert.deepEqual(await f.read(),old)
   await f.write({hooks:{Stop:old.hooks.Stop}})
   const partial=await f.install()
-  assert.deepEqual(partial.events,['UserPromptSubmit','Interrupt'])
+  assert.deepEqual(partial.events,Object.keys(old.hooks).filter(e=>e!=='Stop'))
   await f.uninstall(partial)
   assert.deepEqual(await f.read(),{hooks:{Stop:old.hooks.Stop}})
   await f.write({})
   const receipt=await f.install()
-  delete receipt.template
+  receipt.template=version
   old.hooks.Stop[0].hooks[0].command+=' # 手工修改'
   await f.write(old)
   assert.equal((await f.inspect(receipt)).state,'conflict')
   await assert.rejects(f.install(receipt))
   await assert.rejects(f.uninstall(receipt))
   assert.deepEqual(await f.read(),old)
+  }
 })
 
 integration('应用不存在时，通知命令不干扰工具或泄露路径',async t=>{
@@ -240,7 +242,7 @@ integration('应用不存在时，通知命令不干扰工具或泄露路径',as
   const f=await fixture(t,source)
   for(const [key,items] of Object.entries(f.generated.hooks)){
    const result=execFileSync('/bin/sh',['-c',items[0].hooks[0].command],{encoding:'utf8',timeout:3000})
-   assert.equal(result.trim(),source==='codex'&&key==='Stop'?'{}':'')
+   assert.equal(result,source!=='qwen'&&['UserPromptSubmit','Stop'].includes(key)?'{}\n':'')
   }
  }
 })
