@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('desktop',{
   settings:call('settings'), configure:call('configure'), copy:call('copy'), language:call('language'),
   models:call('models'), cancelModel:call('cancel-model'), onSelection:receive('selection'),
   chooseProject:call('choose-project'), chooseReport:call('choose-report'), disconnect:call('disconnect'),
+  connections:call('connections'), changeConnection:call('change-connection'),
   sources:call('sources'), refresh:call('refresh'), pause:call('pause'), notify:call('notify'),
   onUpdate:receive('state'), onControl:receive('control'), instructions:call('instructions')
 })

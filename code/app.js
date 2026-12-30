@@ -42,6 +42,7 @@ async function copy(s){
  }catch{modal('手动复制',`<textarea readonly rows="7" aria-label="复制内容">${safe(s)}</textarea>`);$('#panel textarea').select()}
 }
 function reset(){
+ arrivals.clear();plans=[]
  draftText=''
  requirements=[];project=null;paused=false;events=[];reports=[];rid=focused='';seen.clear();prevAlerts.clear();filter='all';tab='tasks';issueOnly=true;close()
 }
@@ -78,6 +79,11 @@ function applyEvent(e){
  if(seen.has(e.id)||e.worktree!==project.worktree)return
  seen.add(e.id)
  const src=names[e.source]||'当前项目'
+ if(e.type==='prompt'||e.type==='stop'||e.type==='error'){
+  const prior=arrivals.get(e.source)||{}
+  arrivals.set(e.source,{...prior,event:e.at,...(e.type==='prompt'&&e.text?{prompt:e.at}:{})})
+  signalLine()
+ }
  const label=src+' · '+(etypes[e.type]||'项目通知')
  if(e.type==='report'){
   try{
@@ -104,6 +110,7 @@ function applyEvent(e){
 function projectUpdate(state){
  if(project&&project.worktree!==state.worktree)reset()
  const old=project
+ if(old)for(const k of old.sources)if(!state.sources.includes(k))arrivals.delete(k)
  project={...state,events:[],reports:state.reports.map(({hash,path,mtimeMs})=>({hash,path,mtimeMs}))}
  if(!old)push('项目已打开',tLabel(state.root)+' · 开始跟踪本轮变化。')
  else if(old.snapshot!==project.snapshot){
@@ -133,8 +140,8 @@ function projectUpdate(state){
 const startView=()=>`<div class="welcome">
  <div class="intro"><div><div class="art"><span>${I('folder-git-2')}</span><i class="steps"></i><span>${I('flask-conical')}</span><i class="steps"></i><span>${I('circle-check')}</span></div><h2>打开一个项目<br>核对每个要求的验证依据</h2>
  <p>跟踪文件变化，对照测试结果。上次通过后又改过的代码，会提示你重新验证。</p>
- <div class="actions">${btn('project','选择项目','folder-open','primary')}${btn('usage','如何接入开发工具','plug','link')}</div></div>
- <small>先选目录再读取，不执行项目命令，不修改源文件。</small></div>
+ <div class="actions">${btn('project','选择项目','folder-open','primary')}${btn('chooseAndConnect','接入开发工具','plug','link')}</div></div>
+ <small>先选目录再读取，不执行项目命令。接入配置需另行确认。</small></div>
  <div class="quick"><h2>先从一段要求开始</h2><p class="hint">粘贴你交给任意编程工具的指令，可以继续补充或撤回。</p>
  <textarea id="quick" placeholder="例如，导出订单要保留部门筛选。&#10;没有结果时，禁用导出按钮。" aria-label="本轮要求"></textarea>
  <div class="actions">${btn('parse','整理要求','arrow-right','primary')}</div></div>
@@ -142,12 +149,18 @@ const startView=()=>`<div class="welcome">
  <div class="standalone row"><div><h3>已经有测试报告？</h3><small>直接打开或拖入 JUnit XML，查看失败、跳过和执行错误。无需选择项目。</small></div>${btn('import','打开测试报告','file-up','soft')}</div>`
 function header(){
  const rows=annotated(),active=rows.filter(r=>!r.retired),verified=active.filter(r=>!need(r))
- const summary=active.length?`${active.length} 项有效要求，${verified.length} 项已验证，${active.length-verified.length} 项待处理。${rows.length-active.length?'另有 '+(rows.length-active.length)+' 项已撤回。':''}`:project?'当前只跟踪项目变化。添加要求后，可逐项关联测试结果。':'支持来自任意工具的任务说明与运行结果。'
+ const summary=active.length?`${active.length} 项有效要求，${verified.length} 项已验证，${active.length-verified.length} 项待处理。${rows.length-active.length?'另有 '+(rows.length-active.length)+' 项已撤回。':''}`:project?project.sources.length?'接收新指令后，请核对候选要求。只有关联的测试证据才能用于验收。':'可接入开发工具接收新指令，也可以直接添加要求。':'支持来自任意工具的任务说明与运行结果。'
  const name=project?tLabel(project.root):rows.length?'本轮任务':tab==='reports'?'测试报告':tab==='events'?'开发记录':'开始验收'
  const buttons=project||rows.length||tab!=='tasks'?`<div class="actions">${!project?btn('project','选择项目','folder-open','paper'):btn('sources','接入工具','plug','paper')}${btn('import','导入报告','file-up','paper')}${btn('new','添加要求','plus','primary')}</div>`:''
  head.innerHTML=`<div class="row mast"><div><div class="caption">${I(project?'git-branch':'shield-check')}${project?'项目验收':'本机工作区'}</div><h1>${safe(name)}</h1><p class="sub">${summary}</p></div>${buttons}</div>`+
  (project?`<div class="section"><span class="minor">${I('folder-git-2')}</span><div class="fill"><b>${paused?'已暂停':project.complete?'正在跟踪':'读取受限'} · ${safe(project.branch||'本机目录')}</b><p class="meta">${Object.keys(project.files).length} 个文件 · 本轮变更 ${project.changes.length} 个 · ${project.sources.length} 个事件来源</p></div>
  <div class="actions">${btn('projectInfo','查看范围','eye','tiny')}${paused?'':btn('refresh','刷新','rotate-cw','tiny')}${btn('pause',paused?'恢复':'暂停',paused?'play':'pause','tiny')}${btn('disconnect','关闭项目','unplug','tiny')}</div></div>`:'')
+ if(project&&!paused&&project.listening!==false&&project.sources.some(k=>k!=='manual')){
+  const shown=project.sources.filter(k=>k!=='manual')
+  const arrived=shown.filter(k=>arrivals.get(k)?.prompt)
+  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
+  head.querySelector('.section .fill').insertAdjacentHTML('beforeend','<p class="sourceState">'+safe(label)+'</p>')
+ }
  $('#notice').textContent=project?.warnings.join(' ')||''
  const pending=events.filter(e=>e.prompt).length
  $('#count').textContent=pending||''
@@ -286,6 +299,92 @@ function bind(){
 }
 
 
+const arrivals=new Map()
+const gateSteps={
+ codex:'在 Codex 打开这个项目根目录，在“设置 → Hooks”或输入框的“审核钩子”里核对并信任本助手新增的事件。终端版可输入 /hooks。请新开本地对话。',
+ claude:'在 Claude Code 中打开同一项目，检查项目本地设置与工作区信任，按提示核准命令后新开本地会话。',
+ cursor:'用 Cursor 桌面端单独打开这个项目文件夹，核准项目通知并重新加载窗口。多根工作区、云端与终端不走这个入口。',
+ qwen:'从所选根目录启动 Qwen Code，核对项目通知授权后再开始会话。若客户端未提供用户原话，请改用粘贴。'
+}
+let plans=[],op=false
+const testSentence='请把“导出保留部门筛选”记为需求。只回复“收到”，不要改动文件。'
+const readySource=k=>project&&project.listening!==false&&project.sources.includes(k)&&!paused
+const connectionStatus=k=>{
+ const seen=arrivals.get(k)
+ return seen?.prompt?'已收到指令':seen?.event?'仅收到状态':'等待首条指令'
+}
+function signalLine(){
+ const el=$('#connectionProgress')
+ if(!el)return
+ const k=el.dataset.key
+ const signal=arrivals.get(k)
+ el.textContent=paused?'项目已暂停':signal?.prompt?'已收到 '+names[k]+' 的新指令 · '+stamp(signal.prompt):signal?.event?'已收到状态，仍在等候新指令':'等待首条指令'
+ el.classList.toggle('connected',!!signal?.prompt&&!paused)
+ const view=$('#inspectPrompt')
+ if(view)view.hidden=!signal?.prompt||paused
+}
+function nextSteps(k){
+ modal(names[k]+' · 验证接入',`<div class="integration">
+ <div class="projectLabel">${I('folder-open')}<span>${safe(project.root)}</span></div>
+ <div class="setupItem done">${I('circle-check')}<div><h3>项目通知已配置</h3><p>本机接收已开启。客户端是否送达，需要通过下一条指令来确认。</p></div></div>
+ <div class="setupItem">${I('shield-check')}<div><h3>回到 ${names[k]} 确认授权</h3><p>${gateSteps[k]}</p></div></div>
+ <div class="setupItem">${I('send')}<div><h3>在同一个项目发一句话</h3><p>保持助手打开，在原工具发送以下内容。无需传入代码或账号。</p></div></div>
+ <div class="tryPrompt"><span>${testSentence}</span>${btn('copyTrial','复制','copy','tiny link')}</div>
+ <div class="verifyState" id="connectionProgress" role="status" data-key="${k}"></div>
+ <p class="hint">若无响应，核对工作目录和授权。结束通知只说明本轮停止，不会替你判定测试通过。</p>
+ <div class="formActions actions">${btn('sources','返回工具列表','','link')}${btn('cancel','稍后验证','','soft')}<button id="inspectPrompt" data-act="reviewPrompt" data-key="${k}" class="primary" hidden>查看开发记录</button></div></div>`)
+ signalLine()
+}
+function connectionRow(plan){
+ const k=plan.source,active=readySource(k),selected=project.sources.includes(k),manual=plan.state==='ready'&&!plan.managed
+ const action=plan.state==='partial'?'更新配置':plan.state==='ready'?'开启接收':'一键接入'
+ const state=plan.state==='conflict'?'需手动检查':plan.state==='ready'?(active?connectionStatus(k):'已有配置'):plan.state==='partial'?'需要更新':active?'仅开启接收':plan.known?'已检测到':'未检测到'
+ return `<div class="connRow">
+ <div class="connLine"><div class="toolName"><strong>${names[k]}</strong><span class="flag ${active&&arrivals.get(k)?.prompt?'on':''}">${state}</span></div>
+ <div class="actions">${plan.state==='conflict'?'':active&&plan.state==='ready'?btn('checkLink','验证接入','send','tiny soft',k):btn('enableLink',action,'plug','tiny primary',k)}</div></div>
+ <div class="connMeta"><small>${safe(plan.path)}</small><div class="actions">${selected?btn('muteLink','停用','','tiny link',k):''}${plan.managed?btn('removeLink','移除配置','','tiny danger',k):''}</div></div>
+ ${plan.state==='conflict'||plan.state==='partial'||manual?`<p class="hint">${safe(plan.message)}</p>`:''}</div>`
+}
+async function connectors(){
+ if(!project||paused)return toast('请先选择并恢复项目。')
+ if(!host?.connections)return sources()
+ const tree=project.worktree,config=await host.settings()
+ if(config.platform!=='darwin')return sources()
+ if(!project||tree!==project.worktree||paused)return
+ modal('接入开发工具','<p id="lookup">正在检查本机工具和本项目的通知配置…</p>')
+ const el=$('#lookup')
+ const response=await host.connections(tree)
+ if(!panel.open||el!==$('#lookup')||project?.worktree!==tree)return
+ if(!response?.ok)return modal('无法检查接入',`<p>${safe(response?.error||'请重新选择项目后重试。')}</p><div class="actions formActions">${btn('advanced','手动配置','book-open','soft')}</div>`)
+ plans=response.values
+ const score=p=>Number(readySource(p.source))*4+Number(p.state==='ready'||p.managed)*2+Number(p.known)
+ const rank=['codex','cursor','claude','qwen']
+ const order=plans.slice().sort((a,b)=>score(b)-score(a)||rank.indexOf(a.source)-rank.indexOf(b.source))
+ modal('接入开发工具',`<div class="integration"><div class="projectLabel">${I('folder-open')}<span>${safe(project.root)}</span></div>
+ <p class="hint">只在你确认后合并本项目的通知配置。原有设置保留，客户端的信任审核仍由你完成。未检测到的工具也可选择。</p>
+ <div class="connList">${order.map(connectionRow).join('')}</div>
+ <p class="hint">停用会停止接收，移除只撤销本助手添加的配置。配置包含本机路径，请勿提交到共享仓库。</p>
+ <div class="row connFoot">${btn('advanced','手动配置与命令行','book-open','link tiny')}${btn('sources','重新检查','refresh-cw','tiny soft')}</div></div>`)
+}
+async function connectTool(key,action){
+ if(op||!project||paused||!panel.open)return
+ const item=plans.find(t=>t.source===key)
+ if(!item)return
+ op=true
+ const tree=project.worktree
+ const anchor=$('.connList')
+ try{
+  const res=await host.changeConnection({action,source:key,tree,revision:item.revision})
+  if(res?.cancel||!project||tree!==project.worktree)return
+  if(!res?.ok)return hint(res?.error||'操作未完成，请重新检查。')
+  if(action!=='enable')arrivals.delete(key)
+  if(!anchor||!panel.open||anchor!==$('.connList'))return
+  if(action==='enable')nextSteps(key)
+  else {await connectors();hint(action==='remove'?'已移除本助手添加的配置。请在客户端重新加载。':'已停止接收。项目配置保留，之后可重新开启。')}
+ }finally{op=false}
+}
+
+
 function usage(){modal('选择你的接入方式',`<h3>用自己的工具继续开发</h3><p class="hint">任何客户端都可以粘贴要求、打开报告。当前应用不会读取聊天历史或自动执行项目命令。</p>
  <div class="inset"><h3>自动跟踪复验</h3><p>选项目，添加本轮要求，再选择项目里的 JUnit XML。关联用例后，在原来的工具重跑。报告有更新时，助手会按受测版本核对。</p></div>
  <h3>接收新指令</h3><p class="hint">在 Mac 选择项目后，可按需启用 Claude Code、Qwen Code、Cursor、Codex 或本机命令行。Windows 可使用项目与报告跟踪。其他工具可通过选区快捷键或粘贴分享要求。</p>${dialogActions('选择项目','project')}`)}
@@ -294,10 +393,10 @@ async function sources(){
  const config=await host.settings()
  if(config.platform==='win32')return modal('项目报告跟踪',`<p>Windows 支持本地文件变化和项目内的报告更新。选择项目内已有的 XML 报告，用“关联用例”登记下次验证。可在设置中按需开启选区快捷键。</p>${dialogActions('跟踪报告','watch')}`)
  if(!project)return
- modal('接入当前项目',`<p>只在本机接收这个项目的新事件。不会修改客户端配置。启用后按下方说明在原工具中确认。</p>
+ modal('手动接收与配置',`<p>此处只调整本轮接收来源，不写项目文件。要自动配置，请返回工具列表。取消勾选将同时取消该来源的自动恢复。</p>
  ${Object.keys(names).map(k=>`<div class="row"><label class="checkline"><input type="checkbox" name="source" value="${k}" ${project.sources.includes(k)?'checked':''}>${names[k]}</label>${btn('guide','接入说明','book-open','tiny link',k)}</div>`).join('')}
  <p class="hint">客户端可传入新指令、结束状态和回复摘要，本机命令行还能登记受测范围和结果。材料留在当前会话，按来源接收。只在可信工作目录启用，其他同账户进程也可能提交本机事件。</p>
- <p class="hint">取消勾选并保存会停止接收。停用后请在原工具移除对应通知配置。暂停或退出将中断待接收的运行。</p>${dialogActions('保存接收范围','allow')}`)
+ <p class="hint">取消勾选并保存会停止接收。停用后请在原工具移除对应通知配置。暂停或退出将中断待接收的运行。</p>${btn('sources','返回工具列表','plug','tiny link')}${dialogActions('保存接收范围','allow')}`)
 }
 async function guide(k){
  const selected=$$('input[name=source]:checked').map(t=>t.value)
@@ -325,12 +424,16 @@ async function run(fn,msg){
   if(msg)toast(msg)
  }catch{hint('操作未完成，请重试。')}finally{busy=false}
 }
-function openProject(){
+function openProject(openConnections=false){
  if(!host)return toast('项目跟踪需要桌面应用。')
- const f=()=>run(()=>host.chooseProject(),'已打开所选项目')
+ const f=async()=>{
+  let success=false
+  await run(async()=>{const r=await host.chooseProject();success=r?.ok;return r},openConnections?'':'已打开所选项目')
+  if(success&&openConnections&&project)await connectors()
+ }
  if(project)return ask('切换项目','切换后会停止当前跟踪并清空本轮要求与证据。','选择新项目',f)
  modal('只读打开项目',`<p>仅在你选择的项目内读取常用源码、配置与测试文件，计算本机内容快照。已知的凭据、链接和生成目录会排除。不要选择含机密的总目录。</p>
- <div class="inset">不会改代码或执行测试。另选报告或启用客户端后才接收相关证据。关闭项目即可停止读取并清空本轮。</div>${dialogActions('选择文件夹','continue')}`)
+ <div class="inset">不会改代码或执行测试。同一目录中已确认且未变的接入会恢复接收。关闭项目即停止，想永久停用请在接入工具中操作。</div>${dialogActions('选择文件夹','continue')}`)
  $('#panel [data-act=continue]').onclick=f
 }
 function importLocal(file){
@@ -347,13 +450,21 @@ function act(a,k){
  const r=currentReq()
  switch(a){
  case 'cancel':host?.cancelModel();close();break
- case 'privacy':modal('本机处理范围','<p>当前项目与要求只在这次会话中保存。未授权时不读取项目，不监听剪贴板，不执行导入记录中的命令。完全退出后清空。</p><div class="inset">桌面设置可自愿开启全局选区快捷键、托盘和本机模型。启用模型只会在点击模型拆分时发送这次提供的指令。</div><p>请勿粘贴凭据。报告只显示用例名称、分组、状态和简短原因，不显示完整日志。此工具不能替代实际业务验收。</p>');break
+ case 'privacy':modal('本机处理范围','<p>要求与测试结果只在这次会话中保存。一键接入时，会保存本项目的通知配置和本机接入记录，可在接入工具中停用或移除。未授权时不读取项目，不监听剪贴板，不执行导入记录中的命令。完全退出后清空。</p><div class="inset">桌面设置可自愿开启全局选区快捷键、托盘和本机模型。启用模型只会在点击模型拆分时发送这次提供的指令。</div><p>请勿粘贴凭据。报告只显示用例名称、分组、状态和简短原因，不显示完整日志。此工具不能替代实际业务验收。</p>');break
  case 'usage':usage();break
  case 'projectInfo':if(project)modal('当前读取范围',`<p class="pre">${safe(project.root)}</p><div class="inset"><h3>${Object.keys(project.files).length} 个文件 · 本轮变更 ${project.changes.length} 个</h3><small>最后检查 ${stamp(project.checkedAt)} · ${paused?'已暂停':'按内容快照核对'}</small><small>报告　${safe(project.watchReports.join('、')||'未选择')}</small><small>事件　${safe(project.sources.map(k=>names[k]).join('、')||'未接收')}</small></div>
  <div class="scrollList">${project.changes.map(c=>`<div class="reportline">${safe(c.path)}<small>${safe(c.status)}</small></div>`).join('')||'<p class="hint">尚无本轮变更</p>'}</div><p class="hint">只对纳入范围的文件计算快照，外部依赖和运行环境需另行核对。</p><div class="actions formActions">${btn('project','切换项目','folder-open','soft')}${btn('cancel','返回')}</div>`);break
  case 'project':openProject();break
  case 'pause':run(()=>host.pause(!paused));break
- case 'sources':sources();break
+ case 'chooseAndConnect':openProject(true);break
+ case 'sources':connectors();break
+ case 'advanced':sources();break
+ case 'enableLink':connectTool(k,'enable');break
+ case 'muteLink':connectTool(k,'disable');break
+ case 'removeLink':connectTool(k,'remove');break
+ case 'copyTrial':copy(testSentence);break
+ case 'checkLink':nextSteps(k);break
+ case 'reviewPrompt':close();go('events');break
  case 'guide':guide(k);break
  case 'allow':run(()=>host.sources($$('input[name=source]:checked').map(el=>el.value)),'接收范围已更新');break
  case 'refresh':run(()=>host.refresh(),'已刷新项目');break
@@ -418,7 +529,7 @@ panel.addEventListener('cancel',()=>host?.cancelModel())
 host?.onUpdate(projectUpdate)
 host?.onControl(s=>{
  if(s==='disconnected')reset()
- if(s==='paused'||s==='resumed'){paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
+ if(s==='paused'||s==='resumed'){arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
  if(s==='连接失败'){paused=!!project;toast('请重新选择项目。')}
  draw()
 })

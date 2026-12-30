@@ -22,3 +22,18 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 @media(forced-colors:active){.choice select{appearance:auto}.select-arrow{display:none}}
 
 #toast{pointer-events:none}
+
+.sourceState{font-size:13px;margin-top:3px;color:#244596}
+.integration .projectLabel{display:flex;align-items:flex-start;gap:10px;background:var(--wash);color:var(--ink);padding:12px 16px;border-radius:10px;font-size:14px;overflow-wrap:anywhere}
+.integration .projectLabel svg{margin-top:3px;color:var(--main)}
+.integration .hint{margin:10px 0 0}.connList{margin:14px 0}.connRow{padding:14px 0 10px;border-bottom:1px solid var(--line)}
+.connLine,.toolName,.connMeta,.tryPrompt,.setupItem{display:flex;align-items:center;gap:10px}
+.connLine,.connMeta{justify-content:space-between}.connMeta{margin-top:5px;min-height:24px;flex-wrap:wrap}
+.toolName{flex-wrap:wrap;gap:6px 10px}.toolName strong{font-weight:650;font-size:16px}
+.connMeta button{padding:3px 6px}.connRow p.hint{margin-top:4px;color:#86501b}.connFoot{margin-top:16px}
+.flag,.verifyState{font-weight:500;color:#50607b;background:var(--wash);padding:3px 8px;border-radius:7px;font-size:12px}
+.flag.on,.verifyState.connected{color:#09634b;background:#ddf4ea}.verifyState{font-size:14px;padding:10px 12px;background:#fff0d9;color:#804913}
+.setupItem{align-items:flex-start;margin-top:18px}.setupItem svg{margin-top:4px;color:var(--main)}.setupItem.done svg{color:var(--green)}
+.setupItem p{margin:4px 0;color:var(--muted);font-size:14px}
+.tryPrompt{background:#e9eeff;color:#284379;border-radius:10px;padding:12px 14px;margin:14px 0;justify-content:space-between}
+@media(max-width:560px){.connMeta{gap:4px}.connRow{padding:10px 0}.toolName strong{font-size:14px}.connLine .tiny{padding:8px}.connLine svg{display:none}.tryPrompt{flex-wrap:wrap}}

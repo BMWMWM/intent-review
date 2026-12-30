@@ -131,6 +131,8 @@ async function connect(){
  const {root,reports,sources}=watch
  try{
   const {openTracker}=await importFile('tracker/index.mjs')
+  const {projectRoot}=await importFile('tracker/project.mjs')
+  if(!watch||watch.identity!==(await projectRoot(root)).worktree)throw Error('工作目录已更换')
   if(epoch!==mine)return
   const t=await openTracker(root,(s)=>{
    if(epoch!==mine||!watch||watch.paused)return
@@ -153,6 +155,25 @@ async function pause(yes){
   send('control','resumed')
  }
  updateTray();return {ok:true}
+}
+function cliCommand(){
+ const q=t=>"'"+t.replaceAll("'","'\\''")+"'"
+ return q(process.execPath)+(app.isPackaged?'':' '+q(home))+' --bridge'
+}
+async function setSources(list){
+ const mine=epoch,old=watch.sources
+ watch.sources=[...new Set(list)]
+ try{await tracker.setSources(watch.sources)}catch(e){if(mine===epoch)watch.sources=old;throw e}
+}
+let service
+async function getService(){
+ if(service)return service
+ const {connector}=await importFile('desktop/connections.mjs')
+ service??=connector({command:cliCommand(),userData:app.getPath('userData'),
+  context:()=>watch&&tracker?{root:watch.root,tree:tracker.state?.worktree,tracker,paused:watch.paused,
+    sources:()=>watch.sources,set:setSources}:null,
+  confirm:async options=>(await dialog.showMessageBox(win,options)).response===0})
+ return service
 }
 function initIPC(){
  handle('settings',settings)
@@ -181,10 +202,19 @@ function initIPC(){
  handle('choose-project',async()=>{
   const current=epoch
   const r=await dialog.showOpenDialog(win,{title:'选择授权读取的项目目录',properties:['openDirectory','dontAddToRecent']})
-  if(r.canceled||quitting||current!==epoch)return {cancel:true}
+  if(r.canceled||quitting||current!==epoch||service?.busy())return {cancel:true}
   const root=r.filePaths[0]
   if(root===app.getPath('home')||root===path.parse(root).root)return {ok:false,error:'请选择具体的项目，不支持整个磁盘或个人目录。'}
-  const switching=!!watch; drop();if(switching)send('control','disconnected');watch={root,sources:[],reports:[],paused:false}
+  const {projectRoot}=await importFile('tracker/project.mjs')
+  const identity=await projectRoot(root)
+  let restored=[]
+  if(isMac){
+   const {remembered}=await importFile('desktop/connections.mjs')
+   restored=await remembered(root,identity.worktree,cliCommand(),app.getPath('userData')).catch(()=>[])
+  }
+  if(current!==epoch||service?.busy()||quitting)return {cancel:true}
+  const switching=!!watch; drop();if(switching)send('control','disconnected')
+  watch={root,sources:restored,identity:identity.worktree,reports:[],paused:false}
   const mine=await connect()
   if(mine!==epoch)return {cancel:true}
   return {ok:true}
@@ -207,17 +237,21 @@ function initIPC(){
    try{await tracker.setReports(files)}catch(e){if(current===epoch)watch.reports=old;throw e}
    return {ok:true}
  })
+ handle('connections',async tree=>isMac?(await getService()).list(tree):{ok:false,error:'此系统请使用本地报告。'})
+ handle('change-connection',async request=>isMac?(await getService()).change(request):{ok:false,error:'此系统请使用本地报告。'})
  handle('sources',async list=>{
    if(!linuxLike||!tracker||!watch||!Array.isArray(list)||!list.every(x=>['claude','qwen','codex','cursor','manual'].includes(x)))return {ok:false,error:'请确认项目已在跟踪且来源受支持。'}
-   const mine=epoch,old=watch.sources;watch.sources=[...new Set(list)]
-   try{await tracker.setSources(watch.sources)}catch(e){if(mine===epoch)watch.sources=old;throw e}
+   const current=tracker
+   const manager=isMac?await getService():null
+   if(!watch||tracker!==current||manager?.busy())return {ok:false,error:'项目已变化或正在更新配置，请重试。'}
+   manager?.forgetDisabled(watch.identity,list)
+   await setSources(list)
    return {ok:true}
  })
  handle('instructions',async s=>{
    if(!watch||!linuxLike||!['claude','qwen','codex','cursor','manual'].includes(s))return {ok:false}
    const {setup}=await importFile('tracker/setup.mjs')
-   const q=t=>"'"+t.replaceAll("'","'\\''")+"'"
-   const cmd=q(process.execPath)+(app.isPackaged?'':' '+q(home))+' --bridge'
+   const cmd=cliCommand()
    return {ok:true,config:s==='manual'?cmd:setup(s,watch.root,cmd)}
  })
  handle('notify',n=>{

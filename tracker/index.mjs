@@ -83,7 +83,7 @@ export async function openTracker(root, onUpdate, options = {}) {
       } catch { guard(); warn('部分回执未获授权、已移除或格式不支持。请检查项目内的普通 JUnit 文件，单份不超过 2 MB。') }
     }
     guard()
-    return {...state,reports:selected,warnings:[...warnings],events:events.slice(),checkedAt:new Date().toISOString()}
+    return {...state,listening:!!stop && sources.size>0,reports:selected,warnings:[...warnings],events:events.slice(),checkedAt:new Date().toISOString()}
   }
 
   function publish(state, force) {
