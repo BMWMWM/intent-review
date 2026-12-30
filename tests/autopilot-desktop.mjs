@@ -1,0 +1,115 @@
+// Local Electron test. Project events use the actual managed commands with
+// synthetic stdin. No real developer account or real project is used.
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import path from 'node:path'
+import {mkdtemp,mkdir,readFile,writeFile,rm,stat} from 'node:fs/promises'
+import {execFileSync} from 'node:child_process'
+const py=process.env.IR_TEST_PYTHON
+if(!py||!path.isAbsolute(py))throw Error('需要 IR_TEST_PYTHON')
+const root=path.dirname(import.meta.dirname)
+const require=createRequire(import.meta.url)
+const {_electron}=require(require.resolve('playwright',{paths:[root,path.dirname(process.execPath)]}))
+const packaged=process.argv.includes('--packaged')
+const exe=packaged?path.join(root,'dist/编程验收助手.app/Contents/MacOS/编程验收助手'):require('electron')
+await mkdir(path.join(root,'.cache'),{recursive:true})
+const work=await mkdtemp(path.join(root,'.cache','automatic-'))
+const profile=path.join(work,'profile'),project=path.join(work,'价格计算')
+const file=path.join(project,'price.py')
+const opts={...process.env,HOME:work,CFFIXED_USER_HOME:work,XDG_CONFIG_HOME:work}
+delete opts.ELECTRON_RUN_AS_NODE
+let app,p,config
+const logs=[]
+const click=key=>p.locator('[data-act="'+key+'"]').first().click()
+const wait=(msg,q='body')=>p.waitForFunction(([q,msg])=>document.querySelector(q)?.innerText.includes(msg),[q,msg],{timeout:25000})
+async function boot(){
+ app=await _electron.launch({executablePath:exe,cwd:work,env:opts,args:['--disable-background-networking',...packaged?[]:['--user-data-dir='+profile,root,'--product=code']],timeout:33000})
+ p=await app.firstWindow()
+ p.setDefaultTimeout(18000)
+ p.on('pageerror',e=>logs.push(e.message))
+ await p.waitForSelector('[data-act=project]')
+ const actual=await app.evaluate(({app})=>app.getPath('userData'))
+ if(!packaged)assert.equal(actual,profile)
+ // Writing a long-lived test grant is permitted only in a disposable home.
+ if(packaged&&!actual.startsWith(work+'/'))throw Error('打包版未使用隔离用户目录，已中止')
+ await app.evaluate(({dialog},[project,py])=>{
+   dialog.calls=[]
+   dialog.showOpenDialog=async(_win,d)=>({canceled:false,filePaths:[d.title.includes('解释器')?py:project]})
+   dialog.showMessageBox=async(_win,d)=>{
+    if(d.defaultId!==1||d.cancelId!==1||!d.detail.includes(project))throw Error('授权范围不符')
+    dialog.calls.push(d.message)
+    return {response:0}
+   }
+ },[project,py])
+}
+const confirmCount=()=>app.evaluate(({dialog})=>dialog.calls.length)
+async function open(){
+ await click('project');await click('continue')
+ await wait('正在跟踪')
+}
+const send=(name,id,data={})=>{
+ const input=JSON.stringify({cwd:project,session_id:'one',...(id?{turn_id:id}:{}),hook_event_name:name,...data})
+ const cmd=config.hooks[name][0].hooks[0].command
+ return JSON.parse(execFileSync('/bin/sh',['-c',cmd],{cwd:project,env:opts,input,encoding:'utf8',timeout:25000}))
+}
+try{
+ await mkdir(project)
+ const source='def price(total):\n    return total - 10 if total > 60 else total\n'
+ await writeFile(file,source)
+ await writeFile(path.join(project,'pytest.ini'),'[pytest]\n')
+ await writeFile(path.join(project,'test_price.py'),'from price import price\ndef test_original():\n    assert price(30)==30\n')
+ await boot()
+ await click('startAuto')
+ await wait('自动核对测试基准','#panel')
+ assert.equal(await p.locator('#autoRepair').isChecked(),false)
+ await p.check('#autoRepair');await click('setupFile')
+ await wait('自动验收已就绪')
+ config=JSON.parse(await readFile(path.join(project,'.codex','hooks.json'),'utf8'))
+ assert.equal((await confirmCount()),2)
+ const report=path.join(project,'验收助手-pytest.xml')
+ const prior=(await stat(report)).mtimeMs
+ await app.close();app=null
+ await boot()
+ if(packaged){
+  const woke=send('SessionStart',null,{source:'startup'})
+  assert.equal(woke.hookSpecificOutput?.hookEventName,'SessionStart')
+ }else await open()
+ await wait('已恢复上次通过的基准')
+ assert.equal(await confirmCount(),0)
+ assert.equal((await stat(report)).mtimeMs,prior)
+ const context=send('SessionStart',null,{source:'resume'})
+ assert.match(context.hookSpecificOutput.additionalContext,/自动验收/)
+ assert.deepEqual(send('UserPromptSubmit','q',{prompt:'请只读解释一下怎么计算价格？'}),{})
+ assert.deepEqual(send('Stop','q',{last_assistant_message:'仅说明规则，未修改文件。'}),{})
+ assert.equal((await stat(report)).mtimeMs,prior)
+ const res=send('UserPromptSubmit','a',{prompt:'请补测六十元满减边界，发现错误请修复。'})
+ assert.match(res.hookSpecificOutput.additionalContext,/回归|测试/)
+ await writeFile(path.join(project,'test_more.py'),'from price import price\ndef test_threshold():\n    assert price(60)==50\n')
+ const feedback=send('Stop','a',{last_assistant_message:'新增边界测试。\n验收用例 test_threshold 满六十元优惠十元'})
+ assert.equal(feedback.decision,'block')
+ assert.match(feedback.reason,/test_threshold/)
+ assert.doesNotMatch(feedback.reason,/【提交复验/)
+ await writeFile(file,source.replace('> 60','>= 60'))
+ assert.deepEqual(send('Stop','a',{stop_hook_active:true,last_assistant_message:'已修正临界值。'}),{})
+ await wait('协作验收通过')
+ await wait('已核对 2 项基准')
+ await writeFile(path.join(project,'test_zero.py'),'from price import price\ndef test_zero():\n    assert price(0)==0\n')
+ assert.deepEqual(send('Stop','b',{last_assistant_message:'新增测试覆盖零值。'}),{})
+ await wait('已核对 3 项基准')
+ assert.equal(await confirmCount(),0)
+ assert.deepEqual(await p.locator('.listing .badge').allTextContents(),['已验证','已验证'])
+ await click('autoManage');await click('autoForget');await click('continue')
+ await wait('Codex 自动验收')
+ await app.close();app=null
+ await boot();await open()
+ assert.deepEqual(send('SessionStart',null,{source:'resume'}),{})
+ assert.deepEqual(send('UserPromptSubmit','next',{prompt:'请补测六十元满减边界'}),{})
+ assert.equal(await confirmCount(),0)
+ assert.deepEqual(logs,[])
+ console.log('首次设置、重启后恢复、问答不触发、两轮自动补测及反馈复验、撤销后不恢复通过。')
+} catch(e){
+ if(p&&!p.isClosed())console.error((await p.locator('body').innerText()).slice(-1050))
+ console.error(logs);throw e
+}finally{
+ try{await app?.close()}finally{await rm(work,{recursive:true,force:true,maxRetries:4})}
+}

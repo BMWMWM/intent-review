@@ -102,3 +102,16 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .relayOpt input[type=radio]{width:16px;height:16px;accent-color:var(--main);margin:0;padding:0}
 .relayOpt button{margin-top:8px}
 @media(max-width:680px){.relayBar{padding:15px}.relayBar .actions{gap:6px}.relaySteps li{flex-basis:43%;font-size:12px}.relayBar .actions button{padding:8px 9px}.sourceTools .actions{gap:6px}}
+
+.firstRun>.setupItem{display:flex;gap:12px;margin:16px 0;align-items:flex-start}
+.firstRun>.setupItem>svg{color:var(--main);flex-shrink:0;margin-top:3px}
+.firstRun>.setupItem>div{min-width:0;flex:1}
+.firstRun p,.projectAuto small{font-size:13px;line-height:1.65;color:var(--muted)}
+.firstRun .hint{margin:12px 0}
+.firstRun .choice{margin-top:8px;width:100%}
+.firstRun .prefsActions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.projectAuto .actions,.sourceTools .actions,.intro .actions{flex-wrap:wrap;gap:8px}
+.projectAuto .fill{min-width:180px}
+@media(max-width:680px){.firstRun button,.sourceTools .actions button,.intro .actions button{white-space:normal;padding:9px 10px;font-size:13px}.firstRun>.setupItem{margin:12px 0}.projectAuto .fill{min-width:100%}}
+@media(max-width:800px){.welcome{grid-template-columns:minmax(0,1fr)}.welcome>*,.intro>div{min-width:0}}
+@media(max-width:410px){.intro .art{gap:8px}.intro .art span{width:48px;height:48px}.intro .art .steps{width:26px}.intro .actions{align-items:stretch}}

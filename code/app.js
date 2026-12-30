@@ -34,7 +34,11 @@ function modal(title,body){
  panel.scrollTop=0
 }
 function dialogActions(name,action='accept'){return `<div class="actions formActions">${btn('cancel','取消')}${btn(action,name,'','primary')}</div>`}
-function hint(s){if(panel.open)$('#formhint').textContent=s;else toast(s)}
+function hint(s){
+ if(!panel.open)return toast(s)
+ const area=$('#formhint')
+ if(area){area.textContent=s;area.scrollIntoView({block:'nearest'})}
+}
 function ask(title,body,yes,cb){
  modal(title,`<p>${safe(body)}</p>${dialogActions(yes,'continue')}`)
  panel.querySelector('[data-act=continue]').onclick=()=>{close();cb()}
@@ -47,6 +51,7 @@ async function copy(s){
  }catch{modal('手动复制',`<textarea readonly rows="7" aria-label="复制内容">${safe(s)}</textarea>`);$('#panel textarea').select()}
 }
 function reset(){
+ projectMode=null
  relay=null
  conversation=false
  clearAuto();turns.clear();retention=false;hasPrior=false;lastSaved='';savingError=''
@@ -114,11 +119,11 @@ function applyEvent(e){
   }catch{push('报告无法解析','保留原验收结论，请检查报告结构。')}
  }else if(e.type==='prompt'){
   const orig=String(e.text||'')
-  if(/^【验收助手反馈 [A-Z0-9]+】/.test(orig))return
+  if(/^【验收助手(?:反馈 [A-Z0-9]+|补测)】/.test(orig))return
   if(orig){
    // Only direct, current user submissions may enter the opt-in workflow.
-   if(relayActive()&&e.source===relay.source){
-    push(src+' · 协作任务',orig.replace(relay.guidance,'').trim()||'收到本轮协作说明。','instruction',e.at)
+   if(relayActive()&&e.source===relay.source||projectMode&&e.source==='codex'){
+    push(src+' · 协作任务',orig.replace(relay?.guidance||'','').trim()||'收到本轮协作说明。','instruction',e.at)
     return
    }
    if(conversation&&!relayActive()&&e.source!=='manual')addClear(orig,src)
@@ -555,6 +560,102 @@ function frameworkPanel(preferred,files=[],entries=[]){
 }
 // AI work is delegated to the editor already running in this workspace.
 // Only a complete local suite receipt updates the checklist.
+let projectMode=null,settingUp=false
+const autoSupported=()=>host?.autoControl&&/^Mac/.test(navigator.platform)
+const autoLabels={restoring:'正在恢复设置',preparing:'正在核对基准',building:'正在运行工程测试',measured:'已取得工程报告',ready:'自动验收已就绪',attention:'需要核对工程',invalid:'自动验收已暂停'}
+function automaticState(data){
+ if(project?.worktree!==data.tree)return
+ if(data.phase==='off'){
+  projectMode=null;conversation=false;relay=null;clearAuto()
+  push('已关闭自动验收',data.detail);draw();return
+ }
+ if(!projectMode)clearAuto()
+ projectMode={...projectMode,...data,receipt:undefined}
+ if(data.phase==='invalid'){relay=null;conversation=false}
+ else conversation=true
+ if(data.receipt?.report&&data.receipt.confirmedVersion&&data.receipt.worktree===data.tree){
+  const r=data.receipt
+  seen.add(reportKey(r.report))
+  const report=addReport(r.report,'项目报告')
+  const runId=uuid()
+  for(const row of autoRows())newReceipt(row,report,snap(r,row.binding.paths),runId,r.at)
+ }
+ if(!['measured','preparing'].includes(data.phase))push(autoLabels[data.phase],data.detail)
+ draw()
+}
+function autoBar(){
+ const a=projectMode
+ if(!a||paused)return ''
+ const working=relayActive()
+ const title=working?'本项目自动验收中':autoLabels[a.phase]
+ const info=working?'本轮结束后将继续等候新任务。':a.detail
+ const context=a.phase==='ready'?`<small>${safe(a.runtimeLabel)} · ${a.allowRepair?'每轮最多修复一次':'仅自动补测'}${a.cached?' · 已恢复上次通过的基准':''}</small>`:''
+ return `<div class="flowBar projectAuto"><div class="fill"><h3>${safe(title)}</h3><p id="runNote">${safe(info)}</p>${context}</div>
+ <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
+}
+function manageAuto(){
+ if(!projectMode||!project)return
+ const a=projectMode
+ modal('自动验收设置',`<div class="inset"><b>${safe(tLabel(project.root))}</b><p>${safe(autoLabels[a.phase])}</p><small>${safe(a.runtimeLabel||'请检查本机配置')}${a.allowRepair?' · 每轮最多修复一次':''}</small></div>
+ <p>仅在此项目使用。打开项目或收到可信的 Codex 启动与提交事件时，助手可自动启动。补测和修复由原会话按你的要求完成。暂停跟踪可暂时停用。</p>
+ <div class="actions prefsActions">${btn('autoForget','撤销项目授权','unplug','danger')}${btn('runSettings','查看本机留存','settings-2','soft')}</div>
+ <p class="hint">撤销会停止当前测试，清除本机自动执行设置。保留项目接入和已有文件，需要时可从接入工具中单独移除。</p>
+ <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
+}
+async function setupAuto(){
+ if(!project||!autoSupported()||settingUp||paused||executing||relayActive())return
+ if(projectMode&&projectMode.phase!=='invalid')return manageAuto()
+ const tree=project.worktree,choices=detectFrameworks(project.files)
+ if(!choices.length)return modal('Codex 自动验收',`<p>请打开包含 Maven、Gradle 或 pytest 测试的工程根目录。单文件脚本可使用对话验收。</p>${btn('cancel','返回清单','','primary')}`)
+ modal('Codex 自动验收','<p id="checkingAuto">正在识别编程工具和工程入口…</p>')
+ const slot=$('#checkingAuto')
+ const res=await host.connections(tree).catch(()=>({ok:false}))
+ if(!slot||slot!==$('#checkingAuto')||project?.worktree!==tree)return
+ const client=res.values?.find(c=>c.source==='codex')
+ if(!client||client.state==='conflict')return modal('无法完成自动接入',`<p>${safe(client?.message||res.error||'无法读取接入配置，请检查文件与权限。')}</p>
+ <div class="actions formActions">${btn('cancel','返回清单')}${btn('sources','接入工具','plug','soft')}${btn('autoSetup','重试','rotate-cw','primary')}</div>`)
+ const connected=client.sessionReady&&client.remembered&&project.sources.includes('codex')
+ modal('Codex 自动验收',`<div class="firstRun">
+ <p>为 <b>${safe(tLabel(project.root))}</b> 设置一次，以后直接在 Codex 提开发需求。</p>
+ <div class="setupItem">${I('plug')}<div><h3>1　接入当前项目</h3><p id="autoSource">${connected?'通知配置已就绪。若刚变更配置，请在 Codex 审核。':'助手将合并项目通知。首次需在 Codex 核对并信任会话启动、指令提交和结束通知。'}</p></div></div>
+ <div class="setupItem">${I('flask-conical')}<div><h3>2　自动核对测试基准</h3>
+ ${choices.length>1?pick('autoTool',choices.map(k=>[k,frameworks[k]]),choices[0],'自动验收工具'):''}
+ <p id="envNote"></p></div></div>
+ <div class="setupItem">${I('wand-sparkles')}<div><h3>3　自动接收下一次任务</h3><p>原会话补写测试，助手运行并核对结果。普通问答不触发修复。成功后自动等待下一轮。</p></div></div>
+ <label class="checkline"><input id="autoRepair" type="checkbox"><span>允许新增用例失败时，反馈用例名并请原会话修复一次。每轮最多一次，不允许改动测试。</span></label>
+ <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
+ <div class="actions prefsActions">${btn('setupDefault','使用默认环境开启','play','primary')}${btn('setupDirectory','选择安装目录','folder-open','soft')}${btn('setupFile','选择可执行文件','','link')}</div></div>`)
+ const kind=()=>$('#autoTool')?.value||choices[0]
+ const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
+ if($('#autoTool'))$('#autoTool').onchange=update
+ update()
+ let linked=!!connected
+ const launch=async custom=>{
+  if(settingUp||!panel.open||project?.worktree!==tree)return
+  const repair=$('#autoRepair').checked,k=kind()
+  settingUp=true
+  try{
+   if(!linked){
+    const answer=await host.changeConnection({action:'enable',tree,revision:client.revision,source:'codex',sessionStart:true})
+    if(answer.cancel||tree!==project?.worktree)return
+    if(!answer.ok)return hint(answer.error)
+    linked=true
+    if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
+   }
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair})
+   if(answer.cancel||tree!==project?.worktree)return
+   if(!answer.ok)return hint(answer.error)
+   close();go('tasks')
+   toast('已保存项目设置。请确认 Codex 已信任项目通知。')
+  }catch{hint('未能完成设置，请核对接入与运行环境。')}
+  finally{settingUp=false}
+ }
+ $('[data-act=setupDefault]').onclick=()=>launch(false)
+ $('[data-act=setupDirectory]').onclick=()=>launch('directory')
+ $('[data-act=setupFile]').onclick=()=>launch('file')
+}
+
+
 let relay=null,approvedBase=null
 const relayTitles={armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
 const relayActive=()=>relay&&['armed','writing','testing','repair','retesting'].includes(relay.phase)
@@ -615,6 +716,7 @@ async function startRelay(){
  }finally{batchBusy=false}
 }
 function receiveReview(data){
+ if(data.automatic&&projectMode&&project?.worktree===data.tree&&relay?.tag!==data.tag)relay={automatic:true,source:data.source,tag:data.tag}
  if(!relay||relay.tag!==data.tag||project?.worktree!==data.tree)return
  Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested})
  push(relayTitles[data.phase],data.detail+(data.summary?' '+data.summary:''))
@@ -650,7 +752,7 @@ function receiveReview(data){
 
 
 function frameworkBar(){
- if(!project||!host?.scanSource||paused||relayActive())return ''
+ if(!project||!host?.scanSource||paused||relayActive()||projectMode)return ''
  const tools=detectFrameworks(project.files)
  const capable=tools.length||Object.keys(project.files).some(n=>/\.(?:py|java|[mc]?[jt]sx?)$/i.test(n))
  if(!capable)return ''
@@ -658,17 +760,17 @@ function frameworkBar(){
  const names=tools.map(k=>frameworks[k]).join('、')
  const note=active?permit.runtimeLabel+' · 已授权自动复验':names?'检测到 '+names+'，可运行整个测试套件。':'根据业务分支和已有测试查找待补场景。'
  return `<div class="sourceTools"><div class="fill"><b>检查遗漏场景</b><small>${safe(note)}</small></div>
- <div class="actions">${!executing?btn('inspect','源码分析','scan-line','soft tiny')+(tools.length?btn('framework','工程测试','flask-conical','soft tiny')+(host.openReview&&host.connections?btn('relay','AI 协作','wand-sparkles','primary tiny'):''):''):''}</div></div>`
+ <div class="actions">${!executing?btn('inspect','源码分析','scan-line','soft tiny')+(tools.length?btn('framework','工程测试','flask-conical','soft tiny')+(host.openReview&&host.connections?btn('relay','AI 协作','wand-sparkles','soft tiny')+(autoSupported()?btn('autoSetup','Codex 自动验收','zap','primary tiny'):''):''):''):''}</div></div>`
 }
 
 
 function settingsRun(){
  if(!project||paused)return toast('请先恢复项目跟踪。')
- modal('运行与留存',`<div class="inset"><h3>${safe(tLabel(project.root))}</h3><p>${safe(currentStatus())}</p><small>${permit?('已授权　'+safe(permit.entry)+'　'+safe(permit.runtimeLabel)): '未授权任何脚本'}</small></div>
- <h3>本轮测试</h3><p class="hint">支持 Node.js、Python 3、Java 11 以上单文件入口。按项目根目录运行，脚本需更新所跟踪的 JUnit XML。命名为 test_*.py 或 *_test.py 时只运行此文件中的标准单元测试并自动生成报告。选择后会再次请你核对路径，仅限本次打开的项目。</p>
+ modal('运行与留存',`<div class="inset"><h3>${safe(tLabel(project.root))}</h3><p>${safe(currentStatus())}</p><small>${projectMode?'使用项目自动验收设置':permit?('已授权　'+safe(permit.entry)+'　'+safe(permit.runtimeLabel)): '未授权任何脚本'}</small></div>
+ ${projectMode?'<p>自动运行由项目授权管理，关闭留存不会撤销执行授权。</p>':`<h3>本轮测试</h3><p class="hint">支持 Node.js、Python 3、Java 11 以上单文件入口。按项目根目录运行，脚本需更新所跟踪的 JUnit XML。命名为 test_*.py 或 *_test.py 时只运行此文件中的标准单元测试并自动生成报告。选择后会再次请你核对路径，仅限本次打开的项目。</p>
  <div class="actions prefsActions">${permit?btn('offRun','停用并取消运行','pause','danger'):''}${!executing&&autoRows().length?btn('grant','仅手动运行','','soft')+btn('grantAuto','授权自动复验','play','primary'):''}</div>
  ${!autoRows().length?'<p class="hint">先在验收清单批量关联用例，再选择测试脚本。</p>':''}
- <h3>本机历史 · ${retention?'已开启':'未开启'}</h3><p class="hint">开启后在本机保留要求标题、关联用例、范围与每项最近 15 条结果。重新打开时恢复跟踪已关联的报告，不执行脚本。按项目隔离，30 天未更新后在启动或下次读取时清理。不留对话正文、手工备注和原始报告，不保存运行授权。仅在可信设备开启。</p>
+ `} <h3>本机历史 · ${retention?'已开启':'未开启'}</h3><p class="hint">开启后在本机保留要求标题、关联用例、范围与每项最近 15 条结果。重新打开时恢复跟踪已关联的报告，不执行脚本。按项目隔离，30 天未更新后在启动或下次读取时清理。不留对话正文、手工备注和原始报告，不保存运行授权。仅在可信设备开启。</p>
  <div class="actions prefsActions">${retention?btn('deleteHistory','停止留存并清除本机记录','','danger'):btn('keepHistory','开启本机留存','','soft')}</div>${savingError?'<p class="hint">'+safe(savingError)+'</p>':''}
  <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
 }
@@ -717,6 +819,7 @@ function batch(){
  $('[data-act=armRun]').onclick=()=>arm(true)
 }
 function workflow(){
+ if(projectMode&&!paused)return autoBar()
  if(!project||relayActive())return ''
  const n=autoRows().length,active=requirements.filter(r=>!r.retired)
  const waiting=active.filter(r=>r.binding?.waiting).length
@@ -729,7 +832,7 @@ function workflow(){
 const startView=()=>`<div class="welcome">
  <div class="intro"><div><div class="art"><span>${I('folder-git-2')}</span><i class="steps"></i><span>${I('flask-conical')}</span><i class="steps"></i><span>${I('circle-check')}</span></div><h2>打开一个项目<br>核对每个要求的验证依据</h2>
  <p>跟踪文件变化，对照测试结果。上次通过后又改过的代码，会提示你重新验证。</p>
- <div class="actions">${btn('project','选择项目','folder-open','primary')}${btn('chooseAndConnect','接入开发工具','plug','link')}</div></div>
+ <div class="actions">${autoSupported()?btn('startAuto','Codex 自动验收','zap','primary'):''}${btn('project','选择项目','folder-open',autoSupported()?'soft':'primary')}${btn('chooseAndConnect','接入开发工具','plug','link')}</div></div>
  <small>默认只读。接入工具和运行测试均需另行确认。</small></div>
  <div class="quick"><h2>先从一段要求开始</h2><p class="hint">粘贴你交给任意编程工具的指令，可以继续补充或撤回。</p>
  <textarea id="quick" placeholder="例如，导出订单要保留部门筛选。&#10;没有结果时，禁用导出按钮。" aria-label="本轮要求"></textarea>
@@ -762,6 +865,7 @@ function header(){
 function tasksView(){
  const rows=annotated(),pending=todo()
  if(!rows.length&&!project&&!reports.length)return startView()
+ if(!rows.length&&projectMode&&!relayActive())return `<div class="surface empty">${I('list-checks')}<h3>${projectMode.phase==='ready'?'可以回到 Codex 了':'正在等待可用的测试基准'}</h3><p>${projectMode.phase==='ready'?'正常提出开发或验收需求，补测结果会自动出现在这里。':'请查看上方状态，未取得可靠报告前不会自动请求修复。'}</p></div>`
  if(!rows.length&&relayActive())return `<div class="surface empty">${I('list-checks')}<h3>等待新增测试的结果</h3><p>本轮按真实测试结果生成验收记录。可在开发记录查看进度。</p></div>`
  if(!rows.length&&statusOnlySources().length&&!events.some(e=>e.prompt)){
   return `<div class="surface quick"><h2>补充原指令</h2>
@@ -1066,11 +1170,12 @@ function openProject(openConnections=false){
    if(!success)return {ok:false,error:'未取得项目状态，请刷新项目后再接入。'}
    return r
   },openConnections?'':'已打开所选项目')
-  if(success&&openConnections&&project)await connectors()
+  if(success&&openConnections&&project){if(openConnections==='auto')await setupAuto();else await connectors()}
  }
  if(project)return ask('切换项目','切换后会停止当前跟踪并清空本轮要求与证据。','选择新项目',f)
- modal('只读打开项目',`<p>仅在你选择的项目内读取常用源码、配置与测试文件，计算本机内容快照。已知的凭据、链接和生成目录会排除。不要选择含机密的总目录。</p>
- <div class="inset">打开时不改代码、不执行测试。同一目录中已确认且未变的接入会恢复接收。关闭项目即停止，想永久停用请在接入工具中操作。</div>${dialogActions('选择文件夹','continue')}`)
+ if(openConnections==='auto')return f()
+ modal('打开项目',`<p>仅在你选择的项目内读取常用源码、配置与测试文件，计算本机内容快照。已知的凭据、链接和生成目录会排除。不要选择含机密的总目录。</p>
+ <div class="inset">默认只读。已授权自动验收的项目会核对环境，按需运行工程测试。接入未变时会恢复接收。关闭项目会停止跟踪，可在项目设置中撤销长期授权。</div>${dialogActions('选择文件夹','continue')}`)
  $('#panel [data-act=continue]').onclick=f
 }
 function importLocal(file){
@@ -1092,6 +1197,7 @@ function act(a,k){
  case 'projectInfo':if(project)modal('当前读取范围',`<p class="pre">${safe(project.root)}</p><div class="inset"><h3>${Object.keys(project.files).length} 个文件 · 本轮变更 ${project.changes.length} 个</h3><small>最后检查 ${stamp(project.checkedAt)} · ${paused?'已暂停':'按内容快照核对'}</small><small>报告　${safe(project.watchReports.join('、')||'未选择')}</small><small>事件　${safe(project.sources.map(k=>names[k]).join('、')||'未接收')}</small></div>
  <div class="scrollList">${project.changes.map(c=>`<div class="reportline">${safe(c.path)}<small>${safe(c.status)}</small></div>`).join('')||'<p class="hint">尚无本轮变更</p>'}</div><p class="hint">只对纳入范围的文件计算快照，外部依赖和运行环境需另行核对。</p><div class="actions formActions">${btn('project','切换项目','folder-open','soft')}${btn('cancel','返回')}</div>`);break
  case 'project':openProject();break
+ case 'startAuto':openProject('auto');break
  case 'pause':run(()=>host.pause(!paused));break
  case 'chooseAndConnect':openProject(true);break
  case 'sources':connectors();break
@@ -1131,7 +1237,14 @@ function act(a,k){
  case 'relayStart':void startRelay();break
  case 'relayInfo':relayInfo();break
  case 'relayCopy':if(relayActive())void copy(relay.guidance);break
- case 'relayOff':if(project)void host.closeReview(project.worktree);break
+ case 'relayOff':if(project){if(relay?.automatic)void host.autoControl(project.worktree,'cancel');else void host.closeReview(project.worktree)}break
+ case 'autoSetup':void setupAuto();break
+ case 'autoManage':manageAuto();break
+ case 'autoRetry':void host.autoControl(project.worktree,'rebuild').then(r=>{if(!r.ok)hint(r.error)});break
+ case 'autoForget':ask('撤销这个项目的自动授权？','将停止执行，今后要重新开启才能自动运行工程测试。','撤销授权',async()=>{
+   const r=await host.autoControl(project.worktree,'forget')
+   if(!r.ok)toast(r.error)
+  });break
  case 'relayHide':if(!relayActive()){relay=null;draw()}break
  case 'inspect':void inspectProject();break
  case 'framework':frameworkPanel();break
@@ -1232,6 +1345,7 @@ area.addEventListener('change',e=>{if(e.target.id==='reportPicker'){rid=e.target
 panel.addEventListener('cancel',()=>host?.cancelModel())
 host?.onUpdate(state=>{projectUpdate(state);selectionReady?.()})
 host?.onReview?.(receiveReview)
+host?.onAutomatic?.(automaticState)
 host?.onControl(s=>{
  if(s==='disconnected')reset()
  if(s==='runner-off'){
@@ -1239,7 +1353,7 @@ host?.onControl(s=>{
   if(wasActive)runText='入口、构建配置或报告已变化，测试授权已停止。请检查后重新授权。'
   for(const r of requirements)if(r.binding)r.binding.waiting=false
  }
- if(s==='paused'||s==='resumed'){conversation=false;turns.clear();clearAuto();arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
+ if(s==='paused'||s==='resumed'){if(s==='paused'){projectMode=null;relay=null}conversation=!!projectMode;turns.clear();clearAuto();arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
  if(s==='连接失败'){paused=!!project;toast('请重新选择项目。')}
  draw()
 })

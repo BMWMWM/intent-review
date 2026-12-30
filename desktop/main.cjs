@@ -55,6 +55,7 @@ function releaseCache(){
  cleanups.add(promise)
 }
 function revokeRunner(){
+ plan?.mode?.stop()
  stopReview('运行授权已撤销，协作已停止。')
  releaseCache()
  grantVersion++
@@ -88,10 +89,11 @@ function icon(){
  return nativeImage.createFromPath(file)
 }
 function updateTray(){
+ syncWindow()
  if(!tray)return
  let items=[{label:'打开'+title,click:show}]
  if(code&&watch)items.push({label:watch.paused?'恢复跟踪':'暂停跟踪',click:()=>pause(!watch.paused).catch(()=>send('control','连接失败'))},
-  {label:'关闭项目并清空',click:()=>{drop();send('control','disconnected')}})
+  {label:'关闭项目并清空',click:()=>{if(watch)closedProjects.add(watch.identity);drop();send('control','disconnected')}})
  items.push({type:'separator'},{label:'退出',click:()=>app.quit()})
  tray.setToolTip(title+(watch?(watch.paused?' · 已暂停':' · 跟踪中'):''))
  tray.setContextMenu(Menu.buildFromTemplate(items))
@@ -147,12 +149,142 @@ function handle(name,fn){
    try{return await fn(...args)}catch{return {ok:false,error:'操作未完成，请检查文件、范围或本机权限后重试。'}}
  })
 }
+// Only a project-specific opt-in may restore execution. An active workspace
+// is never replaced by a notification from another project.
+let storage=null,waking=false,ownsWindow=false
+const closedProjects=new Set()
+const live=code&&isMac?require('./presence.cjs').presence(app.getPath('userData')):null
+function syncWindow(){
+ if(ownsWindow&&!quitting)live?.update(watch?.identity||null,closedProjects,!!watch?.paused)
+}
+async function grants(){
+ return storage??=importFile('desktop/trust.mjs').then(m=>m.trustStore(app.getPath('userData')))
+}
+async function eligibility(tree,source='codex'){
+ if(!isMac||source!=='codex'||tree!==watch?.identity||watch?.paused||!watch?.sources.includes(source))return null
+ const info=await (await getService()).list(tree)
+ const client=info.values?.find(item=>item.source===source)
+ if(!client?.remembered||!client.sessionReady||!client.feedbackReady||client.state!=='ready')return null
+ return {revision:client.revision,command:cliCommand(),source}
+}
+function autoMessage(tree,phase,detail){
+ if(tree===watch?.identity)send('automatic',{tree,phase,detail})
+}
+async function initiate(checked,profile,config,reuse){
+ const {worktree:tree}=checked,mine=epoch
+ const {automaticProject}=await importFile('desktop/automatic.mjs')
+ const store=await grants()
+ if(mine!==epoch||!tracker||tree!==watch?.identity||watch.paused)return false
+ const owner=plan
+ if(owner?.checked!==checked)return false
+ const valid=()=>!quitting&&tracker&&watch?.identity===tree&&!watch.paused&&plan===owner&&mine===epoch
+ const mode=automaticProject({checked,store,source:profile.source,allowRepair:profile.allowRepair,valid,
+  refresh:()=>tracker?.refresh(),run:(revision,operator)=>runChecks(tree,revision,true,operator),
+  checkConnection:async()=>{
+   if(!valid())return false
+   const current=await eligibility(tree,profile.source).catch(()=>null)
+   return !!current&&valid()&&current.revision===config.revision&&current.command===config.command
+  },
+  emit:data=>{if(valid())send('automatic',data)},
+  onReview:data=>{if(valid())send('review',data)},
+  abort:()=>{if(plan===owner)execution?.abort()}
+ })
+ owner.mode=mode
+ void mode.begin(reuse)
+ return true
+}
+async function restoreAutomatic(){
+ if(!isMac||!watch||watch.paused||!tracker||quitting||plan||runnerBusy)return
+ const mine=epoch,tree=watch.identity,root=watch.root
+ const valid=()=>mine===epoch&&watch?.identity===tree&&!watch?.paused&&!quitting&&tracker
+ let recovered
+ try{
+  const store=await grants()
+  const profile=await store.lookup(tree)
+  if(!profile||!valid())return
+  autoMessage(tree,'restoring','正在核对保存的项目与运行环境。')
+  const config=await eligibility(tree,profile.source)
+  if(!config)throw Error()
+  recovered=await store.restore(root,tree,config)
+  if(!recovered?.checked||!valid()||plan||runnerBusy)throw Error()
+  const checked=recovered.checked
+  const old=watch.reports
+  watch.reports=[checked.reportPath]
+  try{await tracker.setReports(watch.reports,{expectNew:true})}catch(err){if(valid())watch.reports=old;throw err}
+  if(!valid()||plan||runnerBusy)throw Error()
+  plan={checked,automatic:true,smart:true,lastAuto:'',triggers:[]}
+  if(!await initiate(checked,recovered,config,true))throw Error()
+ }catch{
+  if(recovered?.checked&&plan?.checked===recovered.checked)revokeRunner()
+  else if(recovered?.checked)await (await importFile('desktop/framework.mjs')).revokeFramework(recovered.checked).catch(()=>{})
+  if(valid()&&!plan)autoMessage(tree,'invalid','未恢复执行权限。请核对接入配置、构建入口与本机环境，再重新授权。')
+ }
+}
+async function openWorkspace(root,background=false){
+ const current=epoch
+ if(quitting||service?.busy()||runnerBusy||background&&watch)return {cancel:true}
+ if(root===app.getPath('home')||root===path.parse(root).root)return {ok:false,error:'请选择具体的项目，不支持整个磁盘或个人目录。'}
+ const {projectRoot}=await importFile('tracker/project.mjs')
+ const identity=await projectRoot(root)
+ if(background&&(closedProjects.has(identity.worktree)||!await canWake(identity)))return {cancel:true}
+ let restored=[]
+ if(isMac){
+  const {remembered}=await importFile('desktop/connections.mjs')
+  restored=await remembered(root,identity.worktree,cliCommand(),app.getPath('userData')).catch(()=>[])
+ }
+ if(current!==epoch||service?.busy()||quitting||runnerBusy||background&&watch)return {cancel:true}
+ if(!background)closedProjects.delete(identity.worktree)
+ if(watch){if(watch.identity!==identity.worktree)closedProjects.add(watch.identity);drop();send('control','disconnected')}
+ let restore=null
+ try{restore=reviewStore.get(identity.worktree)}catch{restore={failed:true}}
+ watch={root,sources:restored,identity:identity.worktree,reports:restore?.report?[restore.report]:[],paused:false,restore}
+ const mine=await connect()
+ if(mine!==epoch)return {cancel:true}
+ return {ok:true,worktree:identity.worktree}
+}
+async function canWake(project){
+ if(!isMac||!code||!app.isPackaged||closedProjects.has(project.worktree)||!live?.allows(project.worktree))return false
+ const record=await (await grants()).lookup(project.worktree)
+ if(!record||record.source!=='codex')return false
+ const {remembered}=await importFile('desktop/connections.mjs')
+ return (await remembered(project.root,project.worktree,cliCommand(),app.getPath('userData'))).includes('codex')
+}
+async function wake(project){
+ if(!await canWake(project))return false
+ const {spawn}=require('node:child_process')
+ const {send:request}=await importFile('tracker/bridge.mjs')
+ const env={...process.env}
+ for(const k of ['ELECTRON_RUN_AS_NODE','NODE_OPTIONS','NODE_PATH'])delete env[k]
+ const child=spawn(process.execPath,['--trusted-workspace',project.root],{detached:true,stdio:'ignore',cwd:home,env})
+ child.on('error',()=>{});child.unref()
+ const until=Date.now()+7500
+ while(Date.now()<until){
+  await new Promise(resolve=>setTimeout(resolve,120))
+  try{return await request(project,{source:'codex',type:'available'})==='ready'}catch{}
+ }
+ return false
+}
+async function wakeWindow(root){
+ if(!root||!app.isPackaged||!isMac||!code||waking||watch||!win||win.isDestroyed()||quitting)return
+ waking=true
+ try{
+  const result=await openWorkspace(root,true)
+  if(result?.ok&&!win.isVisible())win.showInactive()
+ }catch{}finally{waking=false}
+}
+
+
 async function connect(){
  if(!watch||watch.paused||quitting)return
  stopTracking()
  const mine=epoch,control=new AbortController()
  tracking=control
  const {root,reports,sources}=watch
+ syncWindow()
+ // The socket may accept a session before the first file scan completes.
+ // Queue its response behind this exact connection, never a later project.
+ let release
+ const opened=new Promise(resolve=>{release=resolve})
  try{
   const {openTracker}=await importFile('tracker/index.mjs')
   const {projectRoot}=await importFile('tracker/project.mjs')
@@ -164,16 +296,25 @@ async function connect(){
    if(epoch!==mine||!watch||watch.paused)return
    const checked=plan?.checked
    if(checked&&(s.worktree!==checked.worktree||s.files[checked.entry]!==checked.hash||Object.entries(checked.guarded||{}).some(([file,hash])=>s.files[file]!==hash))){
+    const persistent=!!plan.mode
     revokeRunner()
     send('control','runner-off')
+    if(persistent)autoMessage(s.worktree,'invalid','构建入口或配置已变动，请重新核对授权。')
    }
+   plan?.mode?.observe(s)
    review?.observe(s)
    send('state',{...s,sources:[...watch.sources],watchReports:[...watch.reports],savedReview:restored})
    restored=undefined
-  },{reports,sources,intervalMs:3500,signal:control.signal,feedback:e=>review?.feedback(e)})
+  },{reports,sources,intervalMs:3500,signal:control.signal,feedback:async e=>{
+    await opened
+    if(mine!==epoch||quitting)return null
+    return plan?.mode?.feedback(e)??review?.feedback(e)
+  }})
   if(mine!==epoch){t.close();return}
   tracker=t
+  await restoreAutomatic()
  }catch(e){if(mine!==epoch)return;drop();send('control','连接失败');throw e}
+ finally{release()}
  updateTray()
  return mine
 }
@@ -195,6 +336,13 @@ function cliCommand(){
 }
 async function setSources(list){
  const mine=epoch,old=watch.sources
+ if(old.includes('codex')&&!list.includes('codex')){
+  const tree=watch.identity
+  if(plan?.mode){revokeRunner();send('control','runner-off')}
+  await (await grants()).clear(tree)
+  autoMessage(tree,'off','已停止 Codex 自动验收。')
+  if(epoch!==mine)return
+ }
  if(review&&!old.every(s=>list.includes(s)))stopReview("接收来源已变更，本轮已停止。")
  watch.sources=[...new Set(list)]
  try{await tracker.setSources(watch.sources)}catch(e){if(mine===epoch)watch.sources=old;throw e}
@@ -210,7 +358,7 @@ async function getService(){
  return service
 }
 async function runChecks(tree,revision,automatic,owner=null){
-   if(review?.active()&&owner!==review||owner&&owner!==review)return {ok:false,error:'本轮由协作验收统一调度。'}
+   if(plan?.mode?owner!==plan.mode:(review?.active()&&owner!==review)||(owner&&owner!==review))return {ok:false,error:'本轮由协作验收统一调度。'}
    const saved=plan,mine=epoch
    if(!saved||!tracker||!watch||watch.identity!==tree||execution||runnerBusy||watch.paused||
       saved.checked.reportPath!==watch.reports[0]||(automatic&&!saved.automatic))return {ok:false,error:'请确认项目、报告与测试授权。'}
@@ -229,7 +377,7 @@ async function runChecks(tree,revision,automatic,owner=null){
     }
     saved.lastAuto=revision
     const execute=saved.checked.kind?(await importFile('desktop/framework.mjs')).runFramework:run
-    const cold=!!saved.checked.kind&&!saved.started&&!owner
+    const cold=!!saved.checked.kind&&!saved.started&&(!owner||saved.mode===owner)
     saved.started=true;saved.last=null
     const result=await execute(saved.checked,{signal:controller.signal,timeoutMs:cold?300000:120000})
     if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
@@ -239,7 +387,12 @@ async function runChecks(tree,revision,automatic,owner=null){
     return result
    }catch(error){
     if(controller.signal.aborted||mine!==epoch||saved!==plan)return {cancel:true}
+    const persistent=!!saved.mode
     revokeRunner()
+    if(persistent){
+     send('control','runner-off')
+     autoMessage(tree,'invalid','工程配置或运行环境已变化，或测试执行超时。请重新核对后授权。')
+    }
     return {ok:false,revoked:true,error:['FRAMEWORK_ERROR','REPORT_CONFLICT'].includes(error?.code)?error.message:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
    }finally{if(execution===controller)execution=null}
  }
@@ -271,29 +424,30 @@ function initIPC(){
   const current=epoch
   const r=await dialog.showOpenDialog(win,{title:'选择授权读取的项目目录',properties:['openDirectory','dontAddToRecent']})
   if(r.canceled||quitting||current!==epoch||service?.busy())return {cancel:true}
-  const root=r.filePaths[0]
-  if(root===app.getPath('home')||root===path.parse(root).root)return {ok:false,error:'请选择具体的项目，不支持整个磁盘或个人目录。'}
-  const {projectRoot}=await importFile('tracker/project.mjs')
-  const identity=await projectRoot(root)
-  let restored=[]
-  if(isMac){
-   const {remembered}=await importFile('desktop/connections.mjs')
-   restored=await remembered(root,identity.worktree,cliCommand(),app.getPath('userData')).catch(()=>[])
+  return openWorkspace(r.filePaths[0])
+ })
+ handle('auto-control',async(tree,action)=>{
+  if(!tracker||watch?.identity!==tree||watch.paused||runnerBusy)return {ok:false,error:'请先恢复当前项目。'}
+  if(action==='forget'){
+   const store=await grants()
+   if(watch?.identity!==tree)return {cancel:true}
+   if(plan?.mode){revokeRunner();send('control','runner-off')}
+   try{await store.clear(tree)}catch{return {ok:false,error:'本次执行已停止，但未能清除授权，请检查本机权限。'}}
+   autoMessage(tree,'off','已删除本项目的自动执行授权。')
+   return {ok:true}
   }
-  if(current!==epoch||service?.busy()||quitting)return {cancel:true}
-  const switching=!!watch; drop();if(switching)send('control','disconnected')
-  let restore=null
-  try{restore=reviewStore.get(identity.worktree)}catch{restore={failed:true}}
-  watch={root,sources:restored,identity:identity.worktree,reports:restore?.report?[restore.report]:[],paused:false,restore}
-  const mine=await connect()
-  if(mine!==epoch)return {cancel:true}
-  return {ok:true,worktree:identity.worktree}
+  const mode=plan?.mode
+  if(!mode)return {ok:false,error:'未恢复自动验收，请核对设置。'}
+  if(action==='rebuild'&&!mode.busy()){void mode.begin(false);return {ok:true}}
+  if(action==='cancel'){mode.stopRound();return {ok:true}}
+  return {ok:false,error:'已有任务进行中。'}
  })
  handle('refresh',async()=>{if(!tracker)return {ok:false,error:'当前没有跟踪中的项目。'};await tracker.refresh();return {ok:true}})
- handle('disconnect',()=>{drop();send('control','disconnected');return {ok:true}})
+ handle('disconnect',()=>{if(watch)closedProjects.add(watch.identity);drop();send('control','disconnected');return {ok:true}})
  handle('pause',pause)
  handle('choose-report',async(clear)=>{
-   if(!tracker||!watch)return {ok:false,error:'请先选择并恢复项目。'}
+   if(plan?.mode)return {ok:false,error:'自动验收期间请使用专用报告。'}
+  if(!tracker||!watch)return {ok:false,error:'请先选择并恢复项目。'}
    const current=epoch
    let files=[]
    if(!clear){
@@ -351,13 +505,17 @@ function initIPC(){
    return {ok:false,error:files.length?'生成中断。已写入 '+files.join('、')+'，请核对其余文件。':'未能生成测试。请检查是否重名、目录受限或源码已变化。'}
   }finally{runnerBusy=false}
  })
- handle('grant-framework',async(tree,kind,custom)=>{
+ handle('grant-framework',async(tree,kind,custom,automaticOptions)=>{
+  const persistent=isMac&&automaticOptions?.remember===true
+  const repair=persistent&&automaticOptions.allowRepair===true
   const labels={maven:'Maven',gradle:'Gradle',pytest:'pytest'}
   if(!Object.hasOwn(labels,kind)||!tracker||watch?.identity!==tree||watch.paused||runnerBusy||execution)return {ok:false,error:'请先打开工程并等候当前测试结束。'}
   const mine=epoch,version=grantVersion,root=watch.root
   const same=()=>mine===epoch&&grantVersion===version&&watch?.identity===tree&&!quitting&&!execution
   runnerBusy=true
   try{
+   const config=persistent?await eligibility(tree):null
+   if(persistent&&!config)return {ok:false,error:'请先更新并审核 Codex 的自动验收通知配置。'}
    const {prepareFramework}=await importFile('desktop/framework.mjs')
    let executable,checked
    if(custom){
@@ -374,9 +532,9 @@ function initIPC(){
    checked=await prepareFramework(root,kind,{executable})
    if(!same()||checked.worktree!==tree)return {cancel:true}
    const approval=await dialog.showMessageBox(win,{type:'warning',title:'授权工程测试',defaultId:1,cancelId:1,noLink:true,
-    message:'允许本次会话运行 '+labels[kind]+' 工程测试？',
-    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n暂停、切换项目、退出或发现构建配置变化时停止授权。`,
-    buttons:['允许工程测试','取消']})
+    message:persistent?'允许此项目以后自动验收？':'允许本次会话运行 '+labels[kind]+' 工程测试？',
+    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n${persistent?'保存到本机。今后打开同一项目或收到该项目的 Codex 启动与提交事件时可自动唤醒助手，核对环境后恢复测试授权，必要时自动重建基准。每次开发任务可请原会话补写测试。'+(repair?'新增测试失败时，会向原会话反馈用例名并请求一次业务修复。':'仅补测，不请求修复。')+'配置或运行环境变更时停止恢复，可在自动验收设置中撤销。':'暂停、切换项目、退出或发现构建配置变化时停止授权。'}`,
+    buttons:[persistent?(repair?'允许自动验收和修复':'允许自动补测'):'允许工程测试','取消']})
    if(approval.response!==0||!same())return {cancel:true}
    const state=await tracker.refresh()
    if(!same()||!state?.complete||Object.entries(checked.guarded).some(([file,hash])=>state.files[file]!==hash))return {ok:false,error:'构建配置有变化，请重新授权。'}
@@ -384,9 +542,21 @@ function initIPC(){
    watch.reports=[checked.reportPath]
    try{await tracker.setReports(watch.reports,{expectNew:true})}catch(err){if(same())watch.reports=old;throw err}
    if(!same())return {cancel:true}
+   if(persistent){
+    const verified=await eligibility(tree)
+    if(!same()||!verified||config.revision!==verified.revision)return {ok:false,error:'接入配置已改变，请重新确认。'}
+    const store=await grants()
+    await store.save(checked,{...config,allowRepair:repair})
+    if(!same()){await store.clear(tree);return {cancel:true}}
+   }
+   plan?.mode?.stop()
    stopReview();releaseCache()
    plan={checked,automatic:true,smart:true,lastAuto:'',triggers:[]}
-   return {ok:true,entry:checked.entry,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,automatic:true,smart:true,kind}
+   if(persistent){
+    runnerBusy=false
+    if(!await initiate(checked,{...config,allowRepair:repair},config,false))return {cancel:true}
+   }
+   return {ok:true,persistent,entry:checked.entry,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,automatic:true,smart:true,kind}
   }catch(e){
    return {ok:false,error:['FRAMEWORK_ERROR','REPORT_CONFLICT','RUNTIME_UNAVAILABLE'].includes(e.code)?e.message:'未能确认工程或运行环境，请检查入口和工具安装。'}
   }finally{runnerBusy=false}
@@ -395,6 +565,7 @@ function initIPC(){
  handle('choose-runner',async(tree,automatic,options)=>{
    const mode=options?.kind
    const smart=['recommend','browse','generate'].includes(mode)
+   if(plan?.mode)return {ok:false,error:'请先在自动验收设置中撤销当前授权。'}
    if(!tracker||!watch||watch.identity!==tree||watch.paused||(!smart&&!watch.reports.length)||runnerBusy||execution)return {ok:false,error:'请先打开项目并等候当前检查结束。'}
    const mine=epoch,version=grantVersion,root=watch.root
    let selected=watch.reports[0],report=selected,entry,generated
@@ -452,7 +623,7 @@ function initIPC(){
      try{await tracker.setReports(watch.reports,{expectNew:true})}catch(e){if(same())watch.reports=old;throw e}
      if(!same()||execution)return {cancel:true}
     }
-    stopReview();releaseCache()
+    plan?.mode?.stop();stopReview();releaseCache()
     plan={checked,automatic:auto,smart,lastAuto:'',triggers:[]}
     return {ok:true,entry:checked.entry,report,runtimeLabel:checked.runtimeLabel,automatic:auto,smart}
    }catch(error){return {ok:false,error:error?.code==='RUNTIME_UNAVAILABLE'?error.message:'不能使用此入口或报告，请核对项目路径、文件格式和是否重名。'}}
@@ -467,6 +638,7 @@ function initIPC(){
  handle('run-checks',(tree,revision,automatic)=>runChecks(tree,revision,automatic))
  handle('open-review',async(tree,source,allowRepair)=>{
   const selected=plan,mine=epoch
+  if(selected?.mode)return {ok:false,error:'本项目自动验收已启动。'}
   if(!['codex','claude'].includes(source)||!selected?.checked.kind||!tracker||!watch||tree!==watch.identity||
     !watch.sources.includes(source)||execution||runnerBusy||watch.paused||review?.active())
    return {ok:false,error:'请先接入目标工具并完成一次工程测试。'}
@@ -540,10 +712,13 @@ async function boot(){
  const index=process.argv.indexOf('--bridge')
  if(code&&index>=0){
    const {runCli}=await importFile('tracker/cli.mjs')
-   return app.exit(await runCli(process.argv.slice(index+1)))
+   return app.exit(await runCli(process.argv.slice(index+1),{canWake,wake}))
  }
- if(!app.requestSingleInstanceLock()){app.quit();return}
- app.on('second-instance',show)
+ const launch=process.argv.indexOf('--trusted-workspace')
+ const target=code&&app.isPackaged&&launch>0?process.argv[launch+1]:''
+ if(!app.requestSingleInstanceLock({target})){app.quit();return}
+ ownsWindow=true;syncWindow()
+ app.on('second-instance',(_event,_args,_cwd,extra)=>{if(extra?.target)void wakeWindow(extra.target);else show()})
  await app.whenReady()
  session.defaultSession.setPermissionRequestHandler((_a,_b,grant)=>grant(false))
  session.defaultSession.setPermissionCheckHandler(()=>false)
@@ -562,9 +737,10 @@ async function boot(){
  win.webContents.on('render-process-gone',()=>{drop();app.quit()})
  win.on('close',e=>{if(!quitting&&prefs.background&&tray){e.preventDefault();win.hide()}else drop()})
  win.on('closed',()=>{win=null;app.quit()})
- win.once('ready-to-show',()=>win.show())
+ win.once('ready-to-show',()=>{if(target)win.showInactive();else win.show()})
  app.on('activate',show)
  await win.loadURL(entry)
+ if(target)await wakeWindow(target)
 }
 app.on('before-quit',e=>{
  if(quitting)return
@@ -574,6 +750,6 @@ app.on('before-quit',e=>{
   Promise.allSettled([...cleanups]).finally(()=>app.quit())
  }
 })
-app.on('will-quit',()=>globalShortcut.unregisterAll())
+app.on('will-quit',()=>{if(ownsWindow)live?.clear();globalShortcut.unregisterAll()})
 boot().catch(()=>{console.error('桌面程序启动失败，请检查包内资源或权限。');app.exit(1)})
 
