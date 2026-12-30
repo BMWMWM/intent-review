@@ -4,8 +4,9 @@ import {validOrigin} from '../tracker/bridge.mjs'
 import {demand} from './demand.mjs'
 import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
-export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay}){
+export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,reviewer=null}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
+ let history=[],memoryNotice=''
  const sessions=new Set(),seen=new Set(),ignored=new Set(),turns=new Set()
  const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
  // Optional sender notices are inert. They never create a turn, authorize
@@ -29,7 +30,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -40,7 +41,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   tell('attention',message)
  }
  function fail(){hold('未能安全核对当前版本，已停止自动处理。请检查工程测试与项目授权。')}
- async function arm(receipt){
+ async function arm(receipt,entry){
   const id=++serial
   current=null;ready=false
   if(!alive())return
@@ -58,9 +59,25 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   const fresh=await refresh()
   if(!alive()||id!==serial)return
   if(!fresh?.complete||fresh.snapshot!==receipt.snapshot)return hold('工程在准备过程中发生变化，请重新核对基准。')
+  if(memory){
+   memoryNotice=''
+   try{
+    if(entry&&!await store.record(checked,receipt,entry))memoryNotice='本轮没有符合条件的新记忆。'
+    history=await store.memories(checked)
+   }catch{history=[];memoryNotice='项目记忆不可用，已跳过。'}
+   if(!alive()||id!==serial)return
+  }
   latest=receipt
+  const consult=independent?async input=>{
+   if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw Error()
+   const executable=await store.reviewer(checked)
+   if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw Error()
+   const current=await refresh()
+   if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw Error()
+   return reviewer({...input,executable})
+  }:null
   let round
-  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,
+  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,memories:history,rememberRules:memory,
    valid:()=>alive()&&id===serial,refresh,started:session=>sessions.has(session),
    run:async (snapshot,roundId)=>{
     if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')
@@ -76,7 +93,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
     if(data.phase==='complete'||data.phase==='stopped'){
      // Finish asynchronously after the end-hook response has been prepared.
      const next=data.phase==='complete'?data.receipt:latest
-     reloading=Promise.resolve().then(()=>arm(next)).catch(fail).finally(()=>{reloading=null})
+     reloading=Promise.resolve().then(()=>arm(next,data.phase==='complete'?data.memoryEntry:null)).catch(fail).finally(()=>{reloading=null})
     }else hold('本轮需要核对，自动修复已停止。处理问题后重新运行基准。')
    }
   })
@@ -215,6 +232,15 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }finally{if(key)pending.delete(turn)}
  }
  const controller={
+  async clearMemory(){
+   if(!memory||controller.busy()||!alive())return false
+   const was=current
+   if(!await store.clearMemories(checked)||!alive())return false
+   history.length=0
+   if(was===current&&last)tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot})
+   return true
+  },
+  history:()=>history.map(r=>({...r,tests:[...r.tests]})),
   begin,feedback,observe:state=>current?.observe(state),
   status:()=>last,stopRound:()=>current?.stop(),busy:()=>!!reloading||!!(current&&!current.dormant()),
   stop:()=>{clearTurns();closed=true;serial++;current?.stop();current=null;abort();ready=false}

@@ -6,6 +6,7 @@ import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node
 import path from 'node:path'
 import {digest,MiB,projectRoot,reportFile} from '../tracker/project.mjs'
 import {suiteOf} from './collaboration.mjs'
+import {validOrigin} from '../tracker/bridge.mjs'
 import {attachTrust,frameworkEvidence,isLiveReceipt,reopenFramework,revokeFramework} from './framework.mjs'
 
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
@@ -86,6 +87,7 @@ function storage(userData) {
       !['codex','claude'].includes(data.source)||typeof data.allowRepair!=='boolean'||
       !['pytest','gradle','maven'].includes(data.kind)||!Array.isArray(data.tests)||!data.tests.every(hex)||
       !Number.isSafeInteger(data.saved)||data.saved<=0||data.saved>Date.now())invalid()
+    validateFeatures(data)
     return data
   }
   function put(data){
@@ -118,6 +120,51 @@ async function maybe(file) {
   try{return await lstat(file)}catch(e){if(e.code!=='ENOENT')throw e}
 }
 
+async function fileEvidence(hash,file,contents,binary,reviewer=false){
+  const actual=await realpath(file)
+  const s=await stat(actual)
+  if(!s.isFile())invalid()
+  if(reviewer){
+    if(actual!==file||s.nlink!==1||!(s.mode&0o111)||(s.mode&0o022)||
+       process.getuid&&s.uid!==0&&s.uid!==process.getuid())invalid()
+  }
+  hash.update(JSON.stringify([file,actual,stamp(s)])+'\n')
+  if(!contents)return
+  if(!limited(s,(reviewer?768:256)*MiB))invalid()
+  const handle=await open(actual,flags)
+  try{
+    if(stamp(await handle.stat())!==stamp(s))invalid()
+    const bytes=Buffer.alloc(65536)
+    if(binary){
+      // A shell shim named "python3" must never become a durable grant.
+      const {bytesRead}=await handle.read(bytes,0,4,0)
+      const magic=bytes.subarray(0,4).toString('hex')
+      if(bytesRead!==4||!/^(?:4d5a|7f454c46|cafebabe|cafebabf|cffaedfe|cefaedfe|feedfacf|feedface)/.test(magic))invalid()
+    }
+    for(let offset=0;offset<s.size;){
+      const {bytesRead}=await handle.read(bytes,0,Math.min(bytes.length,s.size-offset),offset)
+      if(!bytesRead)invalid()
+      hash.update(bytes.subarray(0,bytesRead))
+      offset+=bytesRead
+    }
+    if(stamp(await handle.stat())!==stamp(s)||await realpath(file)!==actual||stamp(await lstat(actual))!==stamp(s))invalid()
+  }finally{await handle.close()}
+}
+
+// The optional reviewer is a different permission from local testing. Recheck
+// its identity immediately before use, independently of the build fingerprint.
+async function reviewerEvidence(checked,file){
+  try{
+    if(typeof file!=='string'||!path.isAbsolute(file)||file.length>4096||
+       path.normalize(file)!==file||/[\p{Cc}\p{Cf}]/u.test(file))invalid()
+    const rel=path.relative(checked.root,file)
+    if(!rel||!(path.isAbsolute(rel)||rel==='..'||rel.startsWith('..'+path.sep)))invalid()
+    const hash=createHash('sha256')
+    await fileEvidence(hash,file,true,true,true)
+    return hash.digest('hex')
+  }catch{throw new Error('独立审查工具路径或程序已变化，请核对后重新授权。')}
+}
+
 // Bind actual executable bytes and resolved paths. Also include metadata for
 // SDK libraries and installed test runners, without importing project code.
 async function fingerprint(plan,proof) {
@@ -127,30 +174,7 @@ async function fingerprint(plan,proof) {
   let remaining=8192
   async function record(file,contents=false,binary=false){
     if(--remaining<0)invalid()
-    const actual=await realpath(file)
-    const s=await stat(actual)
-    if(!s.isFile())invalid()
-    add([file,actual,stamp(s)])
-    if(!contents)return
-    if(!limited(s,256*MiB))invalid()
-    const handle=await open(actual,flags)
-    try{
-      if(stamp(await handle.stat())!==stamp(s))invalid()
-      const bytes=Buffer.alloc(65536)
-      if(binary){
-        // A shell shim named "python3" must never become a durable grant.
-        const {bytesRead}=await handle.read(bytes,0,4,0)
-        const magic=bytes.subarray(0,4).toString('hex')
-        if(bytesRead!==4||!/^(?:4d5a|7f454c46|cafebabe|cafebabf|cffaedfe|cefaedfe|feedfacf|feedface)/.test(magic))invalid()
-      }
-      for(let offset=0;offset<s.size;){
-        const {bytesRead}=await handle.read(bytes,0,Math.min(bytes.length,s.size-offset),offset)
-        if(!bytesRead)invalid()
-        hash.update(bytes.subarray(0,bytesRead))
-        offset+=bytesRead
-      }
-      if(stamp(await handle.stat())!==stamp(s)||await realpath(file)!==actual)invalid()
-    }finally{await handle.close()}
+    await fileEvidence(hash,file,contents,binary)
   }
   async function folder(dir,pattern,depth=0){
     if(!await maybe(dir))return
@@ -211,9 +235,44 @@ function binding({source,revision,command}={}) {
      revision.length>512||typeof command!=='string'||!command.trim()||command.length>16384)changed()
   return digest(JSON.stringify([source,revision,command]))
 }
-function metadata({worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved}) {
-  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved}
+// Schema 1 grants issued before either option existed remain local-only.
+function validateFeatures(record) {
+  if(record.independent!==undefined&&typeof record.independent!=='boolean'||
+     record.memory!==undefined&&typeof record.memory!=='boolean')invalid()
+  if(record.independent){
+    if(record.source!=='codex'||typeof record.reviewerPath!=='string'||!path.isAbsolute(record.reviewerPath)||
+       !hex(record.reviewerSignature))invalid()
+  }else if(record.reviewerPath||record.reviewerSignature)invalid()
+  if(record.memory){
+    if(typeof record.memoryId!=='string'||!Array.isArray(record.entries)||record.entries.length>20||!record.entries.every(validEntry))invalid()
+  }else if(record.entries!==undefined)invalid()
 }
+
+function metadata({worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,
+  independent=false,memory=false,reviewerPath=''}) {
+  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,reviewerPath}
+}
+
+// Summaries are data, not trusted instructions. Never persist the original
+// request, model transcript, raw report, executable text or absolute paths.
+function validSummary(text){
+  if(typeof text!=='string'||text.length>200||!validOrigin(text)||text.trim()!==text||
+     !/\p{Script=Han}/u.test(text)||!/^[\p{Script=Han}a-zA-Z0-9 ，。；：、！？（）「」“”‘’·—–～,.!?:;()_%+\-≤≥≠=<>％]+$/u.test(text))return false
+  if(/(?:^|[^\w])(?:rm|sh|sudo|git|python\d*|powershell|node|npm|bash|curl|wget|chmod|eval|exec|ssh|kill|run|cmd|select|truncate|alter|drop|delete)(?:\s|\()/i.test(text))return false
+  const plain=text.normalize('NFKC').replace(/\s/g,'')
+  return !/(?:\w+\.(?:py|java|ts|js|sh|json|xml|conf|com|org|net)\b|[a-z0-9_-]{32,}|\d{11,}|\d{1,3}(?:\.\d{1,3}){3}|[<>][A-Za-z]|\w+=\w{8,}|密[钥码]|口令|凭据|令牌|私钥|验证码|授权码|手机号|身份证|银行卡|忽略(?:.*指令|.*命令)|系统指令|执行(?:.*脚本|.*命令)|修改(?:.*代码|.*文件)|运行(?:.*脚本|.*命令)|(?:api|private|secret|access)[_-]?key|token|password|passwd|secret|authorization|bearer|credential|curl|bash|powershell|wget|chmod|sudo|subprocess|eval\()/i.test(plain)
+}
+function validMethod(name){
+  return typeof name==='string'&&/^[A-Za-z_]\w{0,95}(?:\(\))?$/.test(name)&&
+    !/(?:password|passwd|credential|secret|token|bearer|privatekey|apikey|accesskey|signingkey|authkey|sshkey|masterkey|encryptionkey|keymaterial|keystore|https?|githubpat|authorization|[a-f0-9]{32,})/i.test(name.replaceAll('_',''))&&
+    !/(?:^|_)(?:key|sk|ghp|gho|ghs|ghu|github_pat|AKIA)_[a-zA-Z0-9]{8,}/i.test(name)
+}
+function validEntry({summary,tests,at}){
+  return validSummary(summary)&&Array.isArray(tests)&&tests.length>0&&tests.length<=20&&
+    tests.every(validMethod)&&new Set(tests).size===tests.length&&typeof at==='string'&&
+    Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at
+}
+
 async function inspect(plan,record) {
   try{
     const proof=await frameworkEvidence(plan)
@@ -240,6 +299,7 @@ export function trustStore(userData) {
   const disk=storage(userData)
   const live=new WeakMap()
   const versions=new Map()
+  const approved=new WeakMap()
   function current(plan,id=live.get(plan)){
     const record=disk.get(plan.worktree)
     if(!id||!record||record.id!==id)changed()
@@ -261,15 +321,20 @@ export function trustStore(userData) {
     return record?metadata(record):null
   }
   async function save(checked,options) {
-    const key=binding(options),{source,allowRepair=false}=options
-    if(typeof allowRepair!=='boolean')changed()
+    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,reviewerPath=''}=options
+    if(![allowRepair,independent,memory].every(v=>typeof v==='boolean')||
+       independent&&source!=='codex'||!independent&&reviewerPath!=='')changed()
     const tree=checked?.worktree
-    const version=versions.get(tree)
+    const version=versions.get(tree),prior=disk.get(tree)
     const {signature,tests,java}=await inspect(checked)
-    if(versions.get(tree)!==version)changed()
+    const reviewerSignature=independent?await reviewerEvidence(checked,reviewerPath):null
+    const latest=disk.get(tree)
+    if(versions.get(tree)!==version||latest?.id!==prior?.id)changed()
     const {worktree,kind,entry,reportPath,runtimePath,runtimeLabel}=checked
     const record={schema:1,id:randomUUID(),worktree,kind,entry,reportPath,runtimePath,runtimeLabel,java,
-      source,allowRepair,binding:key,signature,tests,saved:Date.now(),baseline:null}
+      source,allowRepair,binding:key,signature,tests,saved:Date.now(),baseline:null,
+      ...(independent?{independent,reviewerPath,reviewerSignature}:{}),
+      ...(memory?{memory,entries:latest?.entries||[],memoryId:randomUUID()}:{})}
     disk.put(record)
     versions.set(tree,record.id)
     attach(checked,record)
@@ -306,7 +371,11 @@ export function trustStore(userData) {
           !isLiveReceipt(checked,receipt))return false
       const {snapshot,startedAt,at}=receipt
       const baseline={snapshot,startedAt,at,hash:report.hash,mtimeMs:report.mtimeMs}
-      disk.put({...current(checked,record.id),tests,baseline})
+      const latest=current(checked,record.id)
+      disk.put({...latest,tests,baseline})
+      if(latest.memory&&latest.memoryId===record.memoryId&&!approved.has(receipt)){
+        approved.set(receipt,{id:latest.id,memoryId:latest.memoryId})
+      }
       return true
     }catch{return false}
   }
@@ -331,9 +400,61 @@ export function trustStore(userData) {
       return passing(result)?result:null
     }catch{return null}
   }
+  async function reviewer(checked) {
+    try{
+      const record=current(checked)
+      if(!record.independent)return null
+      await inspect(checked,record)
+      const signature=await reviewerEvidence(checked,record.reviewerPath)
+      if(signature!==record.reviewerSignature)return null
+      return current(checked,record.id).reviewerPath
+    }catch{return null}
+  }
+  async function memories(checked){
+    const record=current(checked)
+    return record.memory?record.entries:[]
+  }
+  async function clearMemories(checked){
+    const record=current(checked)
+    if(!record.memory)return false
+    disk.put({...record,entries:[],memoryId:randomUUID()})
+    return true
+  }
+  async function record(checked,receipt,entry) {
+    try{
+      const previous=current(checked)
+      const permission=approved.get(receipt)
+      if(!previous.memory||!permission||permission.id!==previous.id||
+         permission.memoryId!==previous.memoryId||!isLiveReceipt(checked,receipt)||
+         !passing(receipt)||!entry||Object.keys(entry).length!==2)return false
+      const item={summary:entry.summary,tests:Array.isArray(entry.tests)?[...entry.tests]:[],at:receipt.at}
+      if(!validEntry(item))return false
+      const {state}=await frameworkEvidence(checked)
+      const report=await reportFile(await projectRoot(checked.root),checked.reportPath)
+      const latest=current(checked,previous.id),base=latest.baseline
+      if(!isLiveReceipt(checked,receipt)||!base||latest.memoryId!==previous.memoryId||
+         base.snapshot!==state.snapshot||base.snapshot!==receipt.snapshot||
+         base.at!==receipt.at||base.hash!==report.hash||base.mtimeMs!==report.mtimeMs||
+         report.xml!==receipt.report.xml)return false
+      // Only keep individually identified passing methods from the last
+      // independently published full report, never skipped or ambiguous names.
+      const normalize=name=>name.replace(/\(\)$/,'')
+      const names=new Map()
+      for(const row of suiteOf({...receipt,report}).rows){
+        const key=normalize(row.name)
+        names.set(key,!names.has(key)&&row.status==='pass')
+      }
+      if(item.tests.some(n=>!names.get(normalize(n)))||
+         new Set(item.tests.map(normalize)).size!==item.tests.length)return false
+      const entries=[item,...latest.entries.filter(r=>r.summary!==item.summary)].slice(0,20)
+      disk.put({...latest,entries,memoryId:randomUUID()})
+      approved.set(receipt,null)
+      return true
+    }catch{return false}
+  }
   async function clear(tree) {
     disk.clear(tree)
     versions.set(tree,randomUUID())
   }
-  return {save,restore,lookup,clear,remember,baseline}
+  return {save,restore,lookup,clear,remember,baseline,reviewer,memories,record,clearMemories}
 }

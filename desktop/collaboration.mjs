@@ -1,3 +1,5 @@
+import {opinionReply} from './reviewer.mjs'
+import {reviewContext} from './review-context.mjs'
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
 import {demand,matchOrigin,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
@@ -43,7 +45,7 @@ export function suiteOf(receipt){
   if(depth===2&&tag.name==='testcase'){
    const {name='',classname=''}=tag.attributes
    current={id:JSON.stringify([classname,name]),name,group:classname,status:'pass'}
-   if(!name||name.length>512||classname.length>180||rows.length>=5000)invalid()
+   if(!name||name.length>512||classname.length>180||rows.length>=12000)invalid()
    rows.push(current);return
   }
   if(depth===3&&current?.status==='pass'&&['failure','error','skipped'].includes(tag.name)){current.status=tag.name;return}
@@ -154,7 +156,7 @@ function changesReported(text){
    /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
 }
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,memories=[],rememberRules=false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -170,7 +172,49 @@ ${marker}`
  const ignored=new Set()
  const key=e=>e.sessionId+'|'+(e.taskId||'')
  let request=null,audit=null,extraRound=false,checkpoint=null,checkpointTests=null
- let descriptions=new Map(),nudge=false
+ let descriptions=new Map(),nudge=false,opinion=null,impacted=[],initialCount=0
+ const cancellation=new AbortController()
+ const confirmed=()=>request?.origin==='direct'||request?.origin==='sender'&&request.comparison==='same'
+ const norm=name=>name.replace(/\(\)$/,'')
+ function memoryEntry(){
+  if(!rememberRules||!confirmed()||!added.length||audit?.rows.some(r=>r.state==='conflict')||
+   opinion?.kind==='uncertain'||opinion?.asked&&added.length===initialCount)return
+  const tests=added.slice(0,20).map(c=>norm(c.name))
+  const evidence=(audit?.rows||[]).filter(r=>r.state==='evidence').map(r=>r.title)
+  const descriptionsOnly=added.map(c=>descriptions.get(c.name)).filter(Boolean)
+  const choices=[opinion?.summary,evidence.slice(0,3).join('。'),descriptionsOnly.slice(0,3).join('。'),...descriptionsOnly]
+  const summary=choices.find(s=>s&&s.length<=200&&s!==request.text)
+  if(summary)return {summary,tests}
+ }
+ function priorImpact(suite){
+  const passed=new Set(suite.rows.filter(c=>c.status==='pass').map(c=>c.id))
+  const missing=new Set(original.rows.filter(c=>c.status==='pass'&&!passed.has(c.id)).map(c=>norm(c.name)))
+  impacted=memories.filter(m=>m.tests.some(t=>missing.has(norm(t)))).map(m=>({
+   summary:m.summary,tests:m.tests.filter(t=>missing.has(norm(t)))
+  }))
+  return impacted.length>0
+ }
+ async function secondLook(receipt,suite){
+  if(!consult||opinion)return
+  if(!confirmed()){
+   opinion={kind:'skipped',reason:'未取得可核对的提交原文，未发送项目内容。'}
+   return
+  }
+  inform('checking','正在用独立的只读会话核对业务条件、遗漏与旧功能影响。')
+  try{
+   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added,memories,executed:suite.rows})
+   guard()
+   if(!context.tests.length||!context.implementations.length){
+    opinion={kind:'skipped',reason:'没有足够的可核实源码与新增断言，未调用模型。'}
+   }else{
+    opinion=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
+   }
+  }catch{
+   opinion={kind:'skipped',reason:'独立审查不可用、结果不完整或超时。本轮只显示本地核对结果。'}
+  }
+  guard()
+  if((await snapshot()).snapshot!==receipt.snapshot)throw Error('独立审查期间工程已变化，未使用旧结论。')
+ }
  const lastLine=e=>e.text.trim().split(/\r?\n/).at(-1)?.trim()
  function startDeadline(){
   if(expires)return
@@ -182,12 +226,12 @@ ${marker}`
  function inform(next,detail,extra={}){
   if(automatic&&phase==='armed')startDeadline()
   phase=next
-  if(!active()){clearTimeout(expires);clearTimeout(timer)}
-  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound}:{}),...extra})
+  if(!active()){clearTimeout(expires);clearTimeout(timer);cancellation.abort()}
+  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound,opinion,impacted,...(next==='complete'?{memoryEntry:memoryEntry()}:{})}:{}),...extra})
  }
  function stop(detail='本轮协作已关闭。'){
   if(active())inform('stopped',detail)
-  clearTimeout(expires);clearTimeout(timer)
+  clearTimeout(expires);clearTimeout(timer);cancellation.abort()
  }
  const owns=e=>e.source===source&&e.worktree===project.worktree&&e.sessionId&&(!session||e.sessionId===session)
  const guard=()=>{if(!active())throw Error('协作授权已撤销。')}
@@ -227,11 +271,13 @@ ${marker}`
   guard()
   const suite=suiteOf(outcome)
   if(outcome.snapshot!==state.snapshot||outcome.worktree!==project.worktree)invalid()
+  if(priorImpact(suite))return inform('review','有项目记忆关联的旧用例未保持通过，已停止自动修复，请核对规则变化。',{receipt:outcome,summary:progress(suite.counts)})
   const latestCases=checkpoint?addedCases(suiteOf(checkpoint),suite):null
   first=outcome
   const brief={summary:progress(suite.counts),snapshot:outcome.snapshot}
   added=addedCases(original,suite)
   const newCases=latestCases||added
+  if(!checkpoint)initialCount=added.length
   const declared=automatic?reportedTests(e.text):[]
   if(declared.length&&declared.some(([n])=>!newCases.some(c=>c.name.replace(/\(\)$/,'')===n))){
    throw Error('开发工具说明的新增用例与实际执行的名称不一致，请人工核对。')
@@ -245,15 +291,20 @@ ${marker}`
    audit=await inspectDemand(request,project,{...baseline,originalTests:prior},outcome,added)
    guard()
   }
+  if(opinion?.asked&&latestCases)opinion={...opinion,additional:latestCases.map(c=>c.name)}
   if(!failures.length){
-   if(automatic&&request){
-    const ask=!extraRound&&!nudge&&coverageReply(audit)
+   if(automatic){
+    await secondLook(outcome,suite)
+    guard()
+    const byAI=!extraRound&&!nudge&&!audit?.rows.some(r=>r.state==='conflict')&&opinionReply(opinion)
+    const ask=byAI||!extraRound&&!nudge&&coverageReply(audit)
     if(ask&&feedbackJSON('stop',ask)!=='{}'){
      checkpoint=outcome
      checkpointTests=await keepExistingTests(project,outcome)
      guard()
      extraRound=true
-     inform('writing','已执行的用例通过，发现缺少断言的样例。已请原会话补充一次。',shown)
+     if(byAI)opinion={...opinion,asked:true}
+     inform('writing',byAI?'首轮用例通过。独立审查提出了待验证的反例，已请原会话核实并补测。':'已执行的用例通过，发现缺少断言的样例。已请原会话补充一次。',shown)
      return ask
     }
    }
@@ -288,6 +339,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   guard()
   const suite=suiteOf(result)
   if(result.snapshot!==state.snapshot||result.worktree!==project.worktree)invalid()
+  if(priorImpact(suite))return inform('review','修复使项目记忆关联的旧用例不再通过，已停止本轮。',{receipt:result,summary:progress(suite.counts)})
   const again=addedCases(original,suite)
   if(again.length!==added.length||added.some(c=>!again.find(x=>x.id===c.id)))throw Error('修复后测试集合发生变化，不能确认通过。')
   const clean=result.exitCode===0&&!suite.counts.failed&&!suite.counts.errors
@@ -297,6 +349,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
    if(previous?.length)audit.previousRisks=previous
    guard()
   }
+  if(automatic&&clean){await secondLook(result,suite);guard()}
   inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
     summary:progress(suite.counts),snapshot:state.snapshot,receipt:result,
     results:again.map(({name,status})=>({name,failed:status!=='pass'})),changes

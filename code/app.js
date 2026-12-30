@@ -589,22 +589,38 @@ function autoBar(){
  const working=relayActive()
  const title=working?'本项目自动验收中':autoLabels[a.phase]
  const info=working?'本轮结束后将继续等候新任务。':a.detail
- const context=a.phase==='ready'?`<small>${safe(a.runtimeLabel)} · ${a.allowRepair?'每轮最多修复一次':'仅自动补测'}${a.cached?' · 已恢复上次通过的基准':''}</small>`:''
+ const context=a.phase==='ready'?`<small>${safe(a.runtimeLabel)} · ${a.allowRepair?'每轮最多修复一次':'仅自动补测'}${a.cached?' · 已恢复上次通过的基准':''}</small>${memoryLabel(a)}`:''
  return `<div class="flowBar projectAuto"><div class="fill"><h3>${safe(title)}</h3><p id="runNote">${safe(info)}</p>${context}</div>
  <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
+}
+function memoryLabel(a){
+ const lines=[a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.memoryNotice].filter(Boolean)
+ return lines.length?`<small>${safe(lines.join(' · '))}</small>`:''
+}
+async function showMemories(){
+ if(!project||!projectMode?.memory)return
+ const tree=project.worktree
+ const result=await host.autoControl(tree,'memories').catch(()=>null)
+ if(tree!==project?.worktree||!projectMode?.memory)return
+ if(!result?.ok)return toast('暂时不能读取业务记忆。')
+ const rows=result.items.map(m=>`<li><b>${safe(m.summary)}</b><small>${safe(stamp(m.at))} · 关联 ${m.tests.length} 项</small><small>${safe(m.tests.join('、'))}</small></li>`).join('')
+ modal('项目业务记忆',`<p>仅保留本项目最近二十条通过记录的业务摘要。旧规则可能已被新需求调整，关联用例的运行结果优先。</p>
+ ${rows?'<ol class="memoryList">'+rows+'</ol>':'<p class="inset">还没有可核实的通过记录。</p>'}
+ <div class="actions formActions">${rows&&!relayActive()?btn('clearMemory','清空记忆','','danger'):''}${btn('autoManage','返回设置','','primary')}</div>`)
 }
 function manageAuto(){
  if(!projectMode||!project)return
  const a=projectMode
- modal('自动验收设置',`<div class="inset"><b>${safe(tLabel(project.root))}</b><p>${safe(autoLabels[a.phase])}</p><small>${safe(a.runtimeLabel||'请检查本机配置')}${a.allowRepair?' · 每轮最多修复一次':''}</small></div>
+ modal('自动验收设置',`<div class="inset"><b>${safe(tLabel(project.root))}</b><p>${safe(autoLabels[a.phase])}</p><small>${safe(a.runtimeLabel||'请检查本机配置')}${a.allowRepair?' · 每轮最多修复一次':''}</small>${memoryLabel(a)}</div>
  <p>仅在此项目使用。打开项目或收到可信的 Codex 启动与提交事件时，助手可自动启动。补测和修复由原会话按你的要求完成。暂停跟踪可暂时停用。</p>
+ <div class="actions prefsActions">${!relayActive()?btn('changeAuto','调整授权','','soft'):''}${a.memory?btn('memories','查看业务记忆','','soft'):''}</div>
  <div class="actions prefsActions">${btn('autoForget','撤销项目授权','unplug','danger')}${btn('runSettings','查看本机留存','settings-2','soft')}</div>
- <p class="hint">撤销会停止当前测试，清除本机自动执行设置。保留项目接入和已有文件，需要时可从接入工具中单独移除。</p>
+ <p class="hint">撤销会停止当前测试，清除本机自动执行设置和项目业务记忆。保留项目接入和已有文件，需要时可从接入工具中单独移除。</p>
  <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
 }
-async function setupAuto(){
+async function setupAuto(change=false){
  if(!project||!autoSupported()||settingUp||paused||executing||relayActive())return
- if(projectMode&&projectMode.phase!=='invalid')return manageAuto()
+ if(!change&&projectMode&&projectMode.phase!=='invalid')return manageAuto()
  const tree=project.worktree,choices=detectFrameworks(project.files)
  if(!choices.length)return modal('Codex 自动验收',`<p>请打开包含 Maven、Gradle 或 pytest 测试的工程根目录。单文件脚本可使用对话验收。</p>${btn('cancel','返回清单','','primary')}`)
  modal('Codex 自动验收','<p id="checkingAuto">正在识别编程工具和工程入口…</p>')
@@ -623,8 +639,15 @@ async function setupAuto(){
  <p id="envNote"></p></div></div>
  <div class="setupItem">${I('wand-sparkles')}<div><h3>3　自动接收下一次任务</h3><p>原会话补写测试，助手运行并核对结果。普通问答不触发修复。成功后自动等待下一轮。</p></div></div>
  <label class="checkline"><input id="autoRepair" type="checkbox"><span>允许新增用例失败时，反馈用例名并请原会话修复一次。每轮最多一次，不允许改动测试。</span></label>
+ <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　每轮最多一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
+ <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务记忆</b>　在本机保存最近二十条已通过的业务摘要、关联用例名和时间。关闭后重新授权将清除记忆。</span></label>
  <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
  <div class="actions prefsActions">${btn('setupDefault','使用默认环境开启','play','primary')}${btn('setupDirectory','选择安装目录','folder-open','soft')}${btn('setupFile','选择可执行文件','','link')}</div></div>`)
+ if(change){
+  $('#autoRepair').checked=!!projectMode.allowRepair
+  $('#autoIndependent').checked=!!projectMode.independent
+  $('#autoMemory').checked=!!projectMode.memory
+ }
  const kind=()=>$('#autoTool')?.value||choices[0]
  const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
  if($('#autoTool'))$('#autoTool').onchange=update
@@ -632,7 +655,7 @@ async function setupAuto(){
  let linked=!!connected
  const launch=async custom=>{
   if(settingUp||!panel.open||project?.worktree!==tree)return
-  const repair=$('#autoRepair').checked,k=kind()
+  const repair=$('#autoRepair').checked,k=kind(),independent=$('#autoIndependent').checked,memory=$('#autoMemory').checked
   settingUp=true
   try{
    if(!linked){
@@ -642,7 +665,7 @@ async function setupAuto(){
     linked=true
     if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
    }
-   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair})
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory})
    if(answer.cancel||tree!==project?.worktree)return
    if(!answer.ok)return hint(answer.error)
    close();go('tasks')
@@ -657,8 +680,8 @@ async function setupAuto(){
 
 
 let relay=null,approvedBase=null
-const relayTitles={armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
-const relayActive=()=>relay&&['armed','writing','testing','repair','retesting'].includes(relay.phase)
+const relayTitles={checking:'正在独立审查',armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
+const relayActive=()=>relay&&['armed','writing','testing','checking','repair','retesting'].includes(relay.phase)
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
 function requestLabel(request){
  if(request?.origin==='sender'){
@@ -667,6 +690,17 @@ function requestLabel(request){
   return '发送端原文，未取得引文'
  }
  return request?.origin==='direct'?'提交原文':'会话引文，未核实原文'
+}
+function secondView(){
+ const o=relay.opinion
+ if(relay.impacted?.length)return `<section class="opinion"><b>旧功能需要核对</b>${relay.impacted.map(i=>`<p>${safe(i.summary)}</p><small>未保持通过 · ${safe(i.tests.join('、'))}</small>`).join('')}</section>`
+ if(!o)return ''
+ const label={impact:'可能影响旧功能',gap:'发现待验场景',none:'未发现明确遗漏',uncertain:'业务条件待确认',skipped:'本轮未完成'}[o.kind]
+ return `<section class="opinion"><b>独立 AI 审查 · ${safe(label)}</b>${o.seconds?'<small>耗时 '+Number(o.seconds)+' 秒 · 对照 '+Number(o.compared)+' 条历史规则</small>':''}
+  ${o.priorSummary?'<p><strong>关联旧规则</strong>　'+safe(o.priorSummary)+'</p>':''}
+  ${o.scenario?'<p><strong>反例</strong>　'+safe(o.scenario)+'</p><p><strong>预期</strong>　'+safe(o.expected)+'</p>':''}
+  <p>${safe(o.reason)}</p>${o.asked?'<small>'+(o.additional?.length?'追问后新增 '+o.additional.length+' 项 · '+safe(o.additional.join('、')):'已请求开发会话核实，尚未取得补充断言。')+'</small>':''}
+  ${o.scenario?'<small>审查意见供核对。新增用例通过只说明实际断言已通过。</small>':''}</section>`
 }
 function auditView(){
  const {request,audit,automatic,extraRound}=relay
@@ -692,9 +726,9 @@ function relayBar(){
  if(!relay||!project||paused)return ''
  const active=relayActive()
  const order=['armed','writing','testing','repair','retesting']
- const step=order.indexOf(relay.phase)
+ const step=order.indexOf(relay.phase==='checking'?'testing':relay.phase)
  const done=relay.phase==='complete'
- const unresolved=done&&relay.automatic&&(!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length)
+ const unresolved=done&&relay.automatic&&(!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
  const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">
@@ -704,7 +738,7 @@ function relayBar(){
    const used=i<3||relay.repairRequested
    const state=done&&used||active&&i<step?'done':active&&i===step?'now':''
    return `<li class="${state}"><b>${i+1}</b>${t}${done&&!used?' · 无需':''}</li>`
- }).join('')}</ol>${auditView()}</section>`
+ }).join('')}</ol>${secondView()}${auditView()}</section>`
 }
 function relayInfo(){
  if(!relayActive())return
@@ -749,7 +783,7 @@ function receiveReview(data){
  if(data.automatic&&projectMode&&project?.worktree===data.tree&&relay?.tag!==data.tag)relay={automatic:true,source:data.source,tag:data.tag}
  if(!relay||relay.tag!==data.tag||project?.worktree!==data.tree)return
  Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested,
-   request:data.request,audit:data.audit,extraRound:data.extraRound})
+   request:data.request,audit:data.audit,extraRound:data.extraRound,opinion:data.opinion,impacted:data.impacted})
  if(data.request&&!relay.logged){
   relay.logged=true
   if(data.request.origin==='relay')push('Codex · 会话引文，未核实原文',data.request.text,'instruction')
@@ -937,7 +971,7 @@ function renderDetail(r){
 function reportsView(){
  const r=currentReport()
  const top=`<div class="surface pad"><div class="row"><div><h2>运行结果</h2><small>只有版本和用例可核对时，才更新需求的验证状态。</small></div>${project?`<div class="actions">${btn('watch',project.watchReports.length?'更换跟踪报告':'跟踪项目报告','file-search','soft')}${project.watchReports.length?btn('unwatch','停止跟踪','','tiny'):''}</div>`:''}</div>`
- if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 5000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
+ if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 12000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
  const issues=r.cases.filter(c=>c.state!=='无失败标记'),failed=r.cases.filter(c=>['未通过','执行错误'].includes(c.state))
  const list=issueOnly?issues:r.cases
  return top+`<div class="row sheethead"><div class="fill"><b>${safe(tLabel(r.path))}</b><small>${safe(r.kind)} · ${stamp(r.mtimeMs)} · ${r.cases.length} 条记录，${failed.length} 条失败或出错。</small></div>${pick('reportPicker',reports.slice().reverse().map(x=>[x.id,tLabel(x.path)+' · '+stamp(x.mtimeMs)]),r.id,'切换运行报告')}</div>
@@ -1282,8 +1316,19 @@ function act(a,k){
  case 'relayOff':if(project){if(relay?.automatic)void host.autoControl(project.worktree,'cancel');else void host.closeReview(project.worktree)}break
  case 'autoSetup':void setupAuto();break
  case 'autoManage':manageAuto();break
+ case 'changeAuto':void setupAuto(true);break
+ case 'memories':void showMemories();break
+ case 'clearMemory':{
+  const tree=project?.worktree
+  if(tree)ask('清空本项目业务记忆？','删除本机保存的规则摘要和用例名。不会删除项目文件，后续通过的任务仍可生成新记忆。','清空记忆',async()=>{
+   if(tree!==project?.worktree)return
+   const r=await host.autoControl(tree,'clear-memories')
+   if(r.ok){relay=null;draw();toast('已清空本项目业务记忆。')}else toast(r.error)
+  })
+  break
+ }
  case 'autoRetry':void host.autoControl(project.worktree,'rebuild').then(r=>{if(!r.ok)hint(r.error)});break
- case 'autoForget':ask('撤销这个项目的自动授权？','将停止执行，今后要重新开启才能自动运行工程测试。','撤销授权',async()=>{
+ case 'autoForget':ask('撤销这个项目的自动授权？','将停止执行，将清除本机项目记忆，今后要重新开启才能自动运行工程测试。','撤销授权',async()=>{
    const r=await host.autoControl(project.worktree,'forget')
    if(!r.ok)toast(r.error)
   });break

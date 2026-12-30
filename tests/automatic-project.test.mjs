@@ -36,7 +36,7 @@ async function until(check){
     await delay(10)
   }
 }
-async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true,steps=[],direct=false}={}){
+async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true,steps=[],direct=false,opinion=null,memory=false}={}){
   const root=await mkdtemp(join(tmpdir(),'intent-auto-project-'))
   t.after(()=>rm(root,{recursive:true,force:true}))
   const target=join(root,'shipping.py')
@@ -58,9 +58,13 @@ async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true
     const response=steps[calls.length-1]
     return typeof response==='function'?response(state):receipt(state,response)
   }
-  const options={checked,root,source:'codex',allowRepair,refresh,run,delay:40,
+  const history=[]
+  const options={checked,root,independent:!!opinion,reviewer:opinion,memory,source:'codex',allowRepair,refresh,run,delay:40,
     checkConnection:async()=>connected,valid:()=>valid,
-    store:{baseline:async()=>cached?{...baseline,cached:true}:null,
+    store:{reviewer:async()=>'/mock/codex',memories:async()=>history.slice(),
+      clearMemories:async()=>{history.length=0;return true},
+      record:async(_,data,entry)=>{assert.equal(saved.at(-1),data);history.unshift(entry);return true},
+      baseline:async()=>cached?{...baseline,cached:true}:null,
       remember:async(_,data)=>{saved.push(data);return typeof storeResult==='function'?storeResult(data):storeResult}},
     emit:data=>updates.push(data),onReview:data=>review.push(data),abort:()=>aborts.push(true)}
   const mode=direct?await createReview({...options,automatic:true,baseline,notify:options.onReview}):automaticProject(options)
@@ -73,7 +77,7 @@ async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true
   const submit=(name='test_first',meta)=>event('stop',summary(name),meta)
   const finish=meta=>event('stop','已按原规则修复业务实现。',{stopHookActive:true,...meta})
   const ready=()=>until(()=>mode.status()?.phase==='ready'&&!mode.busy())
-  return {mode,project,add,change,file,refresh,calls,updates,review,saved,aborts,event,start,prompt,submit,finish,ready,
+  return {mode,project,add,change,file,refresh,calls,updates,review,saved,aborts,event,start,prompt,submit,finish,ready,history,
     revoke:()=>{valid=false},disconnect:()=>{connected=false}}
 }
 
@@ -655,5 +659,100 @@ test('发送端当前轮回执需要项目会话与真实文件，逐字比较�
    if(mode==='same'||mode==='missing')assert.equal(last.request.comparison,mode==='same'?'same':'unavailable')
    assert.equal(f.calls.length,1)
   }
+ }
+})
+
+test('独立审查只读一次，关联旧规则、追问新反例、失败修复后再写入记忆',async t=>{
+ let reviews=0
+ const f=await fixture(t,{memory:true,opinion:async({context,signal})=>{
+  assert.equal(signal.aborted,false)
+  assert.ok(context.implementations.some(x=>x.file==='shipping.py'))
+  assert.ok(context.tests.length)
+  reviews++
+  if(reviews===1)return {kind:'none',summary:'超过门槛的配送费为零。'}
+  assert.equal(context.history[0].summary,'超过门槛的配送费为零。')
+  return {kind:'impact',prior:1,priorSummary:context.history[0].summary,priorTests:['test_first'],
+   summary:'配送费优惠适用于恰好达到门槛的订单。',scenario:'订单刚好达五十元。',expected:'应免配送费。',reason:'未见边界用例。'}
+ },steps:[{names:first,byFile:true},{names:both,byFile:true},
+  {...failed([...both,'test_third']),byFile:true},{names:[...both,'test_third'],byFile:true}]})
+ await f.mode.begin()
+ await f.prompt('订单超过五十元免运费。')
+ await f.add('test_first')
+ await f.submit()
+ await f.ready()
+ assert.equal(reviews,1)
+ assert.equal(f.history.length,1)
+ const meta={taskId:'next'}
+ await f.prompt('客户达到门槛也应该免运费。',meta)
+ await f.add('test_second')
+ const challenge=await f.submit('test_second',meta)
+ assert.match(challenge.reason,/刚好达五十元/)
+ assert.equal(f.history.length,1)
+ await f.add('test_third')
+ const fix=await f.submit('test_third',{...meta,stopHookActive:true})
+ assert.match(fix.reason,/失败用例：test_third/)
+ await f.change('0 if n >= 50 else 6')
+ await f.finish(meta)
+ await f.ready()
+ assert.equal(reviews,2)
+ assert.equal(f.history.length,2)
+ assert.deepEqual(f.history[0].tests,['test_second','test_third'])
+ assert.deepEqual(f.review.at(-1).opinion.additional,['test_third'])
+ assert.equal(await f.mode.clearMemory(),true)
+ assert.deepEqual(f.mode.history(),[])
+})
+
+test('历史通过用例实际失败时精确显示受影响记忆并停止，不覆盖旧记录',async t=>{
+ const f=await fixture(t,{memory:true,steps:[{names:first,byFile:true},{names:both,byFile:true,fail:'test_first'}]})
+ await f.mode.begin()
+ await f.prompt()
+ await f.add('test_first')
+ await f.submit()
+ await f.ready()
+ const meta={taskId:'different'}
+ await f.prompt('订单增加运费显示。',meta)
+ await f.add('test_second')
+ assert.equal(await f.submit('test_second',meta),null)
+ assert.deepEqual(f.review.at(-1).impacted,[{summary:'满五十元免配送费',tests:['test_first']}])
+ assert.equal(f.mode.status().phase,'attention')
+ assert.equal(f.history.length,1)
+ assert.equal(f.calls.length,2)
+})
+
+test('缺原文、模型出错或遇到只读限制时不会用意见触发修复',async t=>{
+ for(const verified of [false,true]){
+  let invocations=0
+  const f=await fixture(t,{opinion:async()=>{invocations++;throw Error('不可用')},steps:[{names:first,byFile:true}]})
+  await f.mode.begin()
+  assert.equal(await f.prompt('只读，解释运费。',{taskId:'question'}),null)
+  if(verified)await f.prompt('订单超过五十元免运费。')
+  await f.add('test_first')
+  assert.equal(await f.submit(),null)
+  await f.ready()
+  assert.equal(invocations,Number(verified))
+  assert.equal(f.review.at(-1).opinion.kind,'skipped')
+  assert.equal(f.calls.length,1)
+ }
+})
+test('独立审查期间取消或源码变化会丢弃迟到意见和记忆',async t=>{
+ for(const cancel of [true,false]){
+  const started=deferred(),release=deferred()
+  let signal
+  const f=await fixture(t,{memory:true,opinion:async input=>{
+   signal=input.signal;started.release();await release.promise
+   return {kind:'gap',scenario:'会员订单刚到门槛。',expected:'免配送费。'}
+  },steps:[{names:first,byFile:true}]})
+  await f.mode.begin()
+  await f.prompt()
+  await f.add('test_first')
+  const pending=f.submit()
+  await started.promise
+  if(cancel)f.mode.stopRound()
+  else await f.change('7 if n < 20 else 0')
+  release.release()
+  assert.equal(await pending,null)
+  assert.equal(signal.aborted,true)
+  assert.equal(f.history.length,0)
+  assert.equal(f.review.at(-1).phase,cancel?'stopped':'review')
  }
 })

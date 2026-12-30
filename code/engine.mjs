@@ -29,7 +29,7 @@ export function parseJUnit(xml,Parser=globalThis.DOMParser) {
  if(!['testsuite','testsuites'].includes(root.localName)||doc.getElementsByTagNameNS('*','parsererror').length)
    throw Error('无法识别这份 JUnit XML，请检查内容是否完整。')
  const all=Array.from(doc.getElementsByTagNameNS('*','testcase'))
- if(!all.length||all.length>5000)throw Error('需要 1 至 5000 个用例明细，不能只导入汇总。')
+ if(!all.length||all.length>12000)throw Error('需要 1 至 12000 个用例明细，不能只导入汇总。')
  if(all.some(c=>c.parentElement?.localName!=='testsuite'))throw Error('用例未包含在测试套件中。')
  const cases=all.map((el,i)=>{
   const children=Array.from(el.children,c=>c.localName)
