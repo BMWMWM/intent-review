@@ -4,7 +4,7 @@ import {link,mkdir,mkdtemp,rename,rm,symlink,utimes,writeFile} from 'node:fs/pro
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {SaxesParser} from 'saxes'
-import {collectReports,snapshotReports} from '../desktop/framework-reports.mjs'
+import {collectReports,snapshotReports,verifiedErrors} from '../desktop/framework-reports.mjs'
 
 const maven='target/surefire-reports/TEST-A.xml'
 const gradle='build/test-results/test/TEST-A.xml'
@@ -225,4 +225,156 @@ test('只在标准 Java 工程输出中识别词法测试报告，敏感名称�
  for(const path of ['src/main/java/AccessStringTokenizer.java','target/surefire-reports/TEST-org.example.SecretStrTokenizerTest.xml','src/main/java/secret/StringTokenizer.java','StringTokenizer.java','token.xml','TEST-org.example.TokenMatchersTest.xml','src/main/java/AccessToken.java','target/surefire-reports/TEST-org.secret.TokenTest.xml','password/target/surefire-reports/TEST-TokenTest.xml','token/Token.java']){
   assert.throws(()=>relativeName(p,path))
  }
+})
+
+const observed={
+ production:'src/main/java/shop/Order.java',
+ service:'src/main/java/shop/Checkout.java',
+ test:'src/test/java/shop/CheckoutTest.java'
+}
+const sourceClass=`package shop;
+public class Order {
+    String owner(String name) {
+        return name.trim();
+    }
+}`
+const sourceCaller=`package shop;
+public class Checkout {
+    String create(String input) {
+        return new Order().owner(
+            input);
+    }
+}`
+const sourceTest=`package shop;
+import org.junit.jupiter.api.Test;
+class CheckoutTest {
+    @Test
+    void missingOwner() {
+        new Checkout().create(null);
+    }
+}`
+const exceptionType='java.lang.NullPointerException'
+const firstFrame='    at shop.Order.owner(Order.java:4)'
+const nextFrame='    at shop.Checkout.create(Checkout.java:5)'
+const testFrame='    at shop.CheckoutTest.missingOwner(CheckoutTest.java:6)'
+const runnerFrame='    at java.base/java.lang.reflect.Method.invoke(Method.java:569)'
+const stackLines=[firstFrame,nextFrame,testFrame,runnerFrame]
+const exampleId=name=>JSON.stringify(['shop.CheckoutTest',name])
+const reportName=kind=>(kind==='maven'?'target/surefire-reports/':'build/test-results/test/')+'TEST-shop.CheckoutTest.xml'
+function exampleError({name='missingOwner',type=exceptionType,header=exceptionType,frames=stackLines,element='error'}={}){
+  const trace=[header,...frames].join('\n')
+  return '<testsuite name="shop.CheckoutTest"><testcase name="'+name+'" classname="shop.CheckoutTest"><'+element+
+    ' type="'+type+'"><![CDATA['+trace+']]></'+element+'></testcase></testsuite>'
+}
+async function localCase(t,kind='maven',prefix=''){
+  const f=await fixture(t)
+  const finish=await f.begin(kind)
+  const put=(name,text)=>f.put(prefix+name,text)
+  await put(observed.production,sourceClass)
+  await put(observed.service,sourceCaller)
+  await put(observed.test,sourceTest)
+  const result=async(xml,opts={})=>{
+    await put(kind==='pytest'?pytest:reportName(kind),xml)
+    return finish(1,opts)
+  }
+  return {...f,finish,put,result}
+}
+
+test('生产代码直接触发的空指针只在内存中关联，保留 Maven、Gradle 的原始错误状态与方法名',async t=>{
+  for(const [kind,name] of [['maven','missingOwner'],['gradle','missingOwner()']]){
+    const f=await localCase(t,kind,'模块甲/')
+    const r=await f.result(exampleError({name}))
+    assert.deepEqual(verifiedErrors(r),new Set([exampleId(name)]))
+    assert.equal(inspect(r.xml).totals.errors,'1')
+    assert.equal(inspect(r.xml).totals.failures,'0')
+    assert.doesNotMatch(JSON.stringify(r),/NullPointerException|Order.java|Checkout.java|Method.invoke/)
+    verifiedErrors(r).clear()
+    assert.equal(verifiedErrors(r).size,1)
+    assert.equal(verifiedErrors({...r}).size,0)
+    assert.equal(verifiedErrors(null).size,0)
+    r.xml+='<other/>'
+    assert.equal(verifiedErrors(r).size,0)
+  }
+})
+
+test('支持由明确 Lombok 非空构造器注解产生的业务首帧，缺少注解依据时不猜测',async t=>{
+  const f=await localCase(t)
+  const production=`package shop;
+import lombok.AllArgsConstructor;
+import lombok.NonNull;
+@AllArgsConstructor
+public class Order {
+   @NonNull String customer;
+}`
+  const frames=['    at shop.Order.<init>(Order.java:4)',nextFrame,testFrame,runnerFrame]
+  await f.put(observed.production,production)
+  await f.put(observed.service,sourceCaller.replace('new Order().owner(', 'new Order(').replace('String create','Order create'))
+  const validate=async()=>verifiedErrors(await f.result(exampleError({frames}))).size
+  assert.equal(await validate(),1)
+  await f.put(observed.production,production.replace('@AllArgsConstructor','// @AllArgsConstructor'))
+  assert.equal(await validate(),0)
+  await f.put(observed.production,production.replace('@NonNull',''))
+  assert.equal(await validate(),0)
+})
+
+test('不信任错误信息或无关栈，拒绝反射中转、非首帧、其他异常、混合原因和跨用例引用',async t=>{
+  const f=await localCase(t)
+  for(const variant of [
+    {type:'java.lang.AssertionError'}, {header:'java.lang.IllegalArgumentException'}, {element:'failure'},
+    {frames:[]},{frames:[testFrame]},{frames:[firstFrame,runnerFrame,testFrame]},
+    {frames:[runnerFrame,...stackLines]},{frames:[firstFrame,'    at lib.Helper.help(Helper.java:24)',testFrame]},
+    {frames:[...stackLines,'Caused by: another cause']},{frames:[...stackLines,'    Suppressed: ignored']},
+    {frames:[firstFrame,nextFrame]},{frames:[firstFrame,testFrame]},
+    {frames:[firstFrame.replace(':4',':99'),nextFrame,testFrame]},
+    {frames:[firstFrame.replace('Order.java','Checkout.java'),nextFrame,testFrame]},
+    {frames:[firstFrame.replace('owner','log'),nextFrame,testFrame]},
+    {frames:[firstFrame,nextFrame.replace(':5',':2'),testFrame]},
+    {frames:[firstFrame,nextFrame,testFrame.replace('missingOwner','otherOwner')]},
+    {frames:[firstFrame,nextFrame,testFrame.replace(':6',':5')]},
+    {frames:[firstFrame,...Array(5).fill(nextFrame),testFrame]},
+    {frames:[firstFrame,nextFrame,runnerFrame,testFrame]},
+    {name:'missingOwner[0]'}
+  ]){
+    const report=await f.result(exampleError(variant))
+    assert.equal(verifiedErrors(report).size,0,JSON.stringify(variant))
+  }
+  const xml=exampleError()
+  for(const custom of [
+    xml.replace('<error ', '<error message="java.lang.NullPointerException" ').replace(/<!\[CDATA\[[\s\S]*?\]\]>/,''),
+    xml.replace('</error>','</error><error/>'),
+    xml.replace('classname="shop.CheckoutTest"','classname="other.CheckoutTest"')
+  ])assert.equal(verifiedErrors(await f.result(custom)).size,0)
+  const py=await localCase(t,'pytest')
+  assert.equal(verifiedErrors(await py.result(xml)).size,0)
+})
+
+test('核对模块所有权、源码摘要和真实调用行，拒绝注释、伪造类、链接和跨模块同名',async t=>{
+  const f=await localCase(t)
+  const {projectRoot,scan}=await import('../tracker/project.mjs')
+  const baseline=await scan(await projectRoot(f.root),new Map(),null,()=>{},()=>{})
+  const check=async(opts)=>verifiedErrors(await f.result(exampleError(),opts)).size
+  assert.equal(await check({sourceFiles:baseline.files}),1)
+  await f.put(observed.production,sourceClass+'\n')
+  assert.equal(await check({sourceFiles:baseline.files}),0)
+  for(const content of [
+    sourceClass.replace('package shop;', 'package unrelated;'),
+    sourceClass.replace('class Order', 'class Other'),
+    sourceClass.replace('return name.trim();','// return name.trim();'),
+    sourceClass.replace('owner(String name)', 'find(String name)')
+  ]){
+    await f.put(observed.production,content)
+    assert.equal(await check(),0)
+  }
+  await f.put(observed.production,sourceClass)
+  await f.put(observed.test,sourceTest.replace('new Checkout().create(null);','String s = "new Checkout().create(null);";'))
+  assert.equal(await check(),0)
+  await f.put(observed.test,sourceTest)
+  await f.put('second/'+observed.production,sourceClass)
+  assert.equal(await check(),0)
+  await rm(f.file(observed.production))
+  assert.equal(await check(),0)
+  if(process.platform!=='win32'){
+    await symlink(f.file('second/'+observed.production),f.file(observed.production))
+    assert.equal(await check({sourceFiles:baseline.files}),0)
+  }
 })

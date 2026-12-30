@@ -1,6 +1,7 @@
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
 import {demand,matchOrigin,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
+import {verifiedExceptions} from './framework.mjs'
 import {businessIntent} from './intent.mjs'
 import {randomBytes} from 'node:crypto'
 import {SaxesParser} from 'saxes'
@@ -29,6 +30,7 @@ const invalid=()=>{throw Error('没有可用的完整工程报告。')}
 
 // Input is the runner's normalized JUnit document. Compare a multiset of
 // suite + method identities. Passing totals alone never imply equivalence.
+const applicationFailures=new WeakMap()
 export function suiteOf(receipt){
  if(!receipt?.confirmedVersion||!receipt.complete||!receipt.snapshot||!receipt.report?.xml||
     ![0,1].includes(receipt.exitCode))invalid()
@@ -53,7 +55,9 @@ export function suiteOf(receipt){
  if(!header||!rows.length||counts.total===counts.skipped||
    Object.entries({tests:counts.total,failures:counts.failed,skipped:counts.skipped,errors:counts.errors})
    .some(([key,n])=>String(n)!==header[key])||receipt.exitCode===1&&!counts.failed&&!counts.errors)invalid()
- return {rows,counts}
+ const suite={rows,counts}
+ if(counts.errors) applicationFailures.set(suite,verifiedExceptions(receipt))
+ return suite
 }
 
 export function addedCases(before,after){
@@ -71,7 +75,8 @@ export function addedCases(before,after){
  if([...existing.values()].some(n=>n>0))throw Error('已有用例缺失或状态改变，停止自动处理。')
  if(!fresh.length||fresh.length>40)throw Error('需要一到四十个真实新增用例，请核对测试范围。')
  if(fresh.some(c=>!safeName(c.name)))throw Error('新增测试名包含敏感或不支持的内容，已停止自动反馈。请检查本机测试报告。')
- if(fresh.some(c=>!['pass','failure'].includes(c.status)))throw Error('新增用例存在跳过或执行错误，请先核对环境。')
+ const verified=applicationFailures.get(after)
+ if(fresh.some(c=>!['pass','failure'].includes(c.status)&&!(c.status==='error'&&verified?.has(c.id))))throw Error('新增用例存在跳过或执行错误，请先核对环境。')
  if(fresh.some(c=>after.rows.filter(x=>x.name===c.name).length!==1))throw Error('新增测试方法名重复，请核对报告。')
  return fresh
 }
@@ -232,8 +237,9 @@ ${marker}`
    throw Error('开发工具说明的新增用例与实际执行的名称不一致，请人工核对。')
   }
   for(const [name,text] of notes(e.text,newCases))if(text)descriptions.set(name,text)
-  const results=added.map(({name,status})=>({name,failed:status==='failure',...(descriptions.get(name)?{description:descriptions.get(name)}:{})}))
-  const failures=added.filter(c=>c.status==='failure')
+  const results=added.map(({name,status})=>({name,failed:status!=='pass',...(descriptions.get(name)?{description:descriptions.get(name)}:{})}))
+  const failures=added.filter(c=>c.status!=='pass')
+  const exceptions=failures.filter(c=>c.status==='error')
   const shown={...brief,tests,results,receipt:outcome}
   if(automatic&&request){
    audit=await inspectDemand(request,project,{...baseline,originalTests:prior},outcome,added)
@@ -253,10 +259,16 @@ ${marker}`
    }
    return inform('complete',audit?.rows.some(r=>r.state!=='evidence')?'已执行的用例全部通过，仍有需求待核对。':'新增用例全部通过，无需修改业务代码。',shown)
   }
+  if(exceptions.length){
+   if(!automatic||!request||request.origin==='relay'||request.comparison==='unavailable'||
+     !exceptions.every(c=>tests.some(file=>file.endsWith('/'+c.group.replaceAll('.','/')+'.java')))){
+    return inform('review','异常涉及业务源码，但缺少同轮原文或新增方法证据，未自动请求修复。',shown)
+   }
+  }
   if(audit?.rows.some(r=>r.state==='conflict'))return inform('review','已通过的断言与需求判断方向不一致，已停止自动修复。',shown)
   if(!allowRepair||e.stopHookActive&&!nudge&&!extraRound)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
   const names=failures.slice(0,6).map(c=>c.name).join('、')
-  const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。
+  const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。${exceptions.length?'本轮另已核对项目内的空指针异常调用链。请确认用户要求的业务状态能否正常流转，仅修复真实业务原因，不能通过捕获或吞掉异常放行。':''}
 请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。项目已允许每轮修复一次，只有业务预期和失败原因明确且用户本轮未限制修改时，才对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
 ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。\n'+recheck}`
   const response={decision:'block',reason}
@@ -287,7 +299,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   }
   inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
     summary:progress(suite.counts),snapshot:state.snapshot,receipt:result,
-    results:again.map(({name,status})=>({name,failed:status==='failure'})),changes
+    results:again.map(({name,status})=>({name,failed:status!=='pass'})),changes
   })
  }
  function fault(err){

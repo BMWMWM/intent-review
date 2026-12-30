@@ -1,13 +1,21 @@
 import {lstat,opendir,realpath} from 'node:fs/promises'
 import path from 'node:path'
 import {SaxesParser} from 'saxes'
-import {MiB,projectRoot,relativeName,reportFile} from '../tracker/project.mjs'
+import {MiB,projectRoot,relativeName,reportFile,scan,trackedBytes,digest} from '../tracker/project.mjs'
 import {mask} from '../tracker/bridge.mjs'
+import {codeOnly} from './decision-source.mjs'
 import {sanitize} from '../code/engine.mjs'
 
 const destinations={maven:['target','surefire-reports'],gradle:['build','test-results','test']}
 const skip=/^(?:node_modules|vendor|dist|build|target|coverage|out|__pycache__|venv|cache|logs?|playwright-report|test-results|artifacts?|bower_components|DerivedData|Pods|tmp|temp)$/i
 const snapshots=new WeakMap()
+const verified=new WeakMap()
+// The only observable result is a fresh set of case identities. Neither a
+// serialized report, a copy nor a modified report inherits this evidence.
+export function verifiedErrors(report){
+  const record=verified.get(report)
+  return new Set(record&&typeof report.xml==='string'&&record.digest===digest(report.xml)?record.ids:[])
+}
 class ReportError extends Error {}
 const fail=message=>{throw new ReportError(message)}
 const invalid=()=>fail('测试报告不是可核对的 JUnit XML，请检查格式、用例状态和编码。')
@@ -152,9 +160,130 @@ function status(tag,item){
   }
 }
 
+// A narrowly recognised error can point to production code. A message alone
+// never establishes a path. Do not follow arbitrary report-supplied filenames.
+function errorFrames(raw,item){
+  if(!raw||!/^[A-Za-z_]\w{0,95}(?:\(\))?$/.test(item.title))return
+  const [head,...lines]=raw.trim().split(/\r?\n/)
+  if(!/^java\.lang\.NullPointerException(?:: [^\r\n]*)?$/.test(head)||
+     lines.some(line=>!/^\s+at\s+\S+\([^()\r\n]+\)\s*$/.test(line)))return
+  const frames=[]
+  for(const line of lines.slice(0,6)){
+    const hit=/^\s+at ((?:[A-Za-z_]\w*\.){1,24})([A-Za-z_]\w*)\.([A-Za-z_]\w*|<init>)\(([A-Za-z_]\w*)\.java:([1-9]\d{0,5})\)\s*$/.exec(line)
+    if(!hit||hit[2]!==hit[4])return
+    const [,prefix,type,method,,number]=hit
+    const group=prefix+type,test=group===item.group
+    if(/^(?:java|javax|jdk|sun|com\.sun|org\.junit|org\.mockito|org\.assertj|org\.hamcrest)\./.test(group)||
+       /(?:^|\.)(?:helpers?|fixtures?|mocks?|stubs?|testutils?|utils?|reflect)\./i.test(group))return
+    if(test){
+      if(!frames.length||method!==item.title.replace(/\(\)$/,''))return
+    }else if(/(?:Tests?|TestCase|TestSupport|Utils?|Helper|Fixture|Mock|Stub|Assertions?)$/i.test(type))return
+    frames.push({prefix,type,group,method,line:Number(number),test})
+    // Framework and reflection frames are normal AFTER the actual JUnit
+    // method. Any such frame before it fails our project-only check above.
+    if(test)return frames
+  }
+}
+
+// The frame has to land on code inside the named top-level method, not just
+// somewhere in a similarly named class. Strip comments and literals first.
+function matchingLine(code,frame,child){
+  const {prefix,type,method,line,test}=frame
+  const pkg=code.match(/^\s*package\s+([\w.]+)\s*;/)?.[1]
+  if(!pkg||pkg+'.'!==prefix)return false
+  const classes=[...code.matchAll(/\b(?:class|interface|record|enum)\s+([A-Za-z_]\w*)\b/g)]
+  if(classes.length!==1||classes[0][1]!==type)return false
+  const declaration=classes[0].index
+  const lines=code.split('\n')
+  if(!lines[line-1]?.trim())return false
+  const left=lines.slice(0,line-1).reduce((sum,s)=>sum+s.length+1,0)
+  const right=left+lines[line-1].length
+  if(method==='<init>'&&left<declaration&&
+     /^\s*@AllArgsConstructor(?:\s*\([^;{}]*\))?\s*$/.test(lines[line-1])){
+    return /\bimport\s+lombok\.AllArgsConstructor\s*;/.test(code)&&
+      /\bimport\s+lombok\.NonNull\s*;/.test(code)&&/@NonNull\b/.test(code.slice(declaration))&&
+      !/[;{}]/.test(code.slice(left,declaration))
+  }
+  const target=method==='<init>'?type:method
+  const signature=new RegExp('\\b'+target+'\\s*\\([^;{}()]*\\)\\s*(?:throws\\s+[\\w.,\\s]+)?$')
+  let depth=0,start=0,begin=-1
+  for(const {index:i,0:s} of code.matchAll(/[{};]/g)){
+    if(s==='{'){
+      if(depth===1){
+        const header=code.slice(start,i).trim()
+        if(header.length>2048)return false
+        const ordinary=!test||/^@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\s+(?:(?:public|final|protected)\s+)*void\s+\w+\s*\(\s*\)/.test(header)
+        begin=ordinary&&!header.includes('=')&&signature.test(header)?i+1:-1
+      }
+      depth++
+    }else if(s==='}')depth--
+    if(depth<0)return false
+    if(depth===1&&s==='}'&&begin>=0&&begin<right&&i>left){
+      const a=Math.max(begin,left),b=Math.min(i,right)
+      if(!/[\w.]/.test(code.slice(a,b)))return false
+      if(!child)return true
+      // A compiler may attribute a multi-line invocation to an argument.
+      const before=Math.max(begin,code.lastIndexOf(';',a-1)+1)
+      const end=code.indexOf(';',a)
+      const statement=code.slice(before,end<0?i:Math.min(i,end))
+      // Multiple statements on the same source line are ambiguous.
+      if(end>=0&&end<b&&code.slice(end+1,b).trim())return false
+      const call=child.method==='<init>'?'new\\s+'+child.type:child.method
+      return statement.length<=4096&&new RegExp('\\b'+call+'\\s*\\(').test(statement)
+    }
+    if(depth<=1)start=i+1
+  }
+  return false
+}
+
+async function localErrors(project,kind,out,report,{sourceFiles,signal}){
+  if(!destinations[kind]||!out.counts.errors||out.counts.errors>40)return
+  const candidates=out.cases.filter(x=>x.trace&&report.names.includes(x.title))
+  if(!candidates.length)return
+  if(!sourceFiles){
+    const state=await scan(project,new Map(),null,()=>guard(signal),()=>{})
+    if(!state.complete)return
+    sourceFiles=state.files
+  }
+  // Index only tracked, ordinary Java files. Identical qualified class names
+  // in another module (or test/main shadowing) cannot prove ownership.
+  const paths=new Map()
+  for(const file of Object.keys(sourceFiles)){
+    const hit=/(?:^|\/)src\/(?:main|test)\/java\/([\w/]+)\.java$/.exec(file)
+    if(hit)paths.set(hit[1],paths.has(hit[1])?null:file)
+  }
+  const cache=new Map(),ids=new Set()
+  let remaining=2*MiB
+  for(const item of candidates){
+    const tail=destinations[kind].join('/')+'/TEST-'+item.group+'.xml'
+    if(item.file!==tail&&!item.file.endsWith('/'+tail))continue
+    const base=item.file.slice(0,-tail.length)
+    let child
+    for(const frame of item.trace){
+      guard(signal)
+      const stem=frame.group.replaceAll('.','/')
+      const file=base+'src/'+(frame.test?'test':'main')+'/java/'+stem+'.java'
+      if(paths.get(stem)!==file)break
+      if(!cache.has(file)){
+        let code=''
+        try{
+          const bytes=await trackedBytes(project,file,sourceFiles[file],Math.min(remaining,192*1024))
+          remaining-=bytes.length
+          code=codeOnly(new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/\r\n?/g,'\n'))
+        }catch{ /* no evidence for this file */ }
+        cache.set(file,code)
+      }
+      if(!matchingLine(cache.get(file),frame,child))break
+      child=frame
+      if(frame.test)ids.add(JSON.stringify([item.group,item.title]))
+    }
+  }
+  if(ids.size)verified.set(report,{ids,digest:digest(report.xml)})
+}
+
 // Parse each complete document separately. Forward a small canonical subset;
 // never concatenate prologs, test output, system properties or stack traces.
-function parse(xml,out){
+function parse(xml,out,file){
   const parser=new SaxesParser({xmlns:true}),stack=[]
   let attributes=0
   parser.on('error',invalid)
@@ -184,9 +313,15 @@ function parse(xml,out){
       const raw=attr(tag,'name'),title=clean(raw,512)
       frame.title=raw===title?title:''
       frame.group=clean(attr(tag,'classname')||attr(parent.tag,'name'),180)
+      if(attr(tag,'classname')===frame.group&&attr(parent.tag,'name')===frame.group)frame.file=file
       status(tag,frame)
     }else if(Object.hasOwn(marks,name)){
       if(parent?.name!=='testcase')invalid()
+      if(name==='error'&&parent.file){
+        if(parent.sawError)parent.trace=null
+        else if(attr(tag,'type')==='java.lang.NullPointerException'&&!/[\r\n]/.test(attr(tag,'message')))frame.raw=''
+        parent.sawError=true
+      }
       mark(parent,name,attr(tag,'message'))
     }else if(['properties','system-err','system-out'].includes(name)){
       if(!parent||!(parent.name==='testcase'||isSuite(parent.name)))invalid()
@@ -194,13 +329,15 @@ function parse(xml,out){
     stack.push(frame)
   })
   function text(value){
-    const tag=stack.at(-1)?.name
+    const frame=stack.at(-1),tag=frame?.name
+    if(frame?.raw!==undefined)frame.raw=frame.raw.length+value.length<=32768?frame.raw+value:undefined
     if((isSuite(tag)||tag==='testcase'||tag==='properties')&&value.trim())invalid()
   }
   parser.on('text',text)
   parser.on('cdata',text)
   parser.on('closetag',()=>{
     const f=stack.pop(),parent=stack.at(-1)
+    if(f.name==='error'&&f.raw)parent.trace=errorFrames(f.raw,parent)
     if(f.name==='testcase'){
       if(out.cases.length>=5000)limit()
       parent.counts.tests++
@@ -254,11 +391,17 @@ export async function collectReports(root,kind,startedAtMs,options={}){
       const report=await read(project,name,current,signal)
       if(previous.hashes.has(report.hash))continue
       const priorCount=out.cases.length
-      parse(report.xml,out)
+      parse(report.xml,out,name)
       if(out.cases.length>priorCount)included.push(name)
     }
     guard(signal)
-    return aggregate(out,included,exitCode)
+    const report=aggregate(out,included,exitCode)
+    if(report&&exitCode===1){
+      try{await localErrors(project,kind,out,report,options)}
+      catch{ /* A failed source check must never turn an error into proof. */ }
+      guard(signal)
+    }
+    return report
   }catch(e){
     if(e instanceof ReportError)throw e
     invalid()

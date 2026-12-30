@@ -9,7 +9,7 @@ import path from 'node:path'
 import {promisify,isDeepStrictEqual} from 'node:util'
 import {digest,MiB,projectRoot,reportFile,scan} from '../tracker/project.mjs'
 import {runtimeFor,runtimeUnchanged} from './runtime.mjs'
-import {snapshotReports,collectReports} from './framework-reports.mjs'
+import {snapshotReports,collectReports,verifiedErrors} from './framework-reports.mjs'
 
 const windows=process.platform==='win32',mac=process.platform==='darwin'
 const plans=new WeakMap(),active=new Set()
@@ -405,6 +405,15 @@ export function attachTrust(plan,onStart) {
   ctx.onStart=onStart
 }
 
+// The runner alone attaches verified application frames to this in-memory
+// result. Never recover this privilege from persisted or supplied JUnit XML.
+const errorProofs=new WeakMap()
+export function verifiedExceptions(receipt){
+ const item=errorProofs.get(receipt)
+ if(!item||!isLiveReceipt(item.plan,receipt)||item.xml!==receipt.report?.xml)return new Set()
+ return new Set(item.ids)
+}
+
 const receiptProof=r=>digest(JSON.stringify([r.ok,r.exitCode,r.worktree,r.complete,r.confirmedVersion,
   r.snapshot,r.startedAt,r.at,r.report?.path,r.report?.hash,r.report?.mtimeMs]))
 export function isLiveReceipt(plan,receipt) {
@@ -468,7 +477,7 @@ async function runOnce(plan,context,signal,timeoutMs) {
     guard()
     if(kind==='gradle')await moveModules(context,home,true)
     if(context.cache)await checkCache(context.cache)
-    const collected=await collectReports(root,kind,started,{...options,before,exitCode,endedAtMs})
+    const collected=await collectReports(root,kind,started,{...options,before,exitCode,endedAtMs,sourceFiles:first.files})
     const after=await validate(plan,context,guard)
     guard()
     const report=collected?await publish(project,plan,prior,collected.xml,guard):null
@@ -477,8 +486,13 @@ async function runOnce(plan,context,signal,timeoutMs) {
     const error=!report?'未取得本次可核对的用例，请检查测试环境、依赖和报告。':
       !confirmedVersion?'测试期间工程有变化或读取不完整，请重新运行。':
       exitCode!==0?'测试未通过，请核对失败用例。':''
-    return {ok:!error,error,exitCode,report,worktree,confirmedVersion,complete:confirmedVersion,
+    const receipt={ok:!error,error,exitCode,report,worktree,confirmedVersion,complete:confirmedVersion,
       snapshot:first.snapshot,files:first.files,startedAt:new Date(started).toISOString(),at:new Date(endedAtMs).toISOString()}
+    if(confirmedVersion&&exitCode===1){
+     const ids=verifiedErrors(collected)
+     if(ids.size)errorProofs.set(receipt,{plan,ids,xml:report.xml})
+    }
+    return receipt
   }catch(err){
     guard()
     if(err instanceof FrameworkError)throw err
