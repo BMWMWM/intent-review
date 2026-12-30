@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="订单" tests="3" failures="1" timestamp="2026-12-30T08:53:46.359Z">
+  <testcase name="列表只显示市场部"></testcase>
+  <testcase name="导出保留部门筛选"><failure message="导出结果与目标部门不一致"/></testcase>
+  <testcase name="空结果禁用导出"></testcase>
+</testsuite>
