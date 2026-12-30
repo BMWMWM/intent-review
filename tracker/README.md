@@ -1,6 +1,6 @@
 # 编程验收助手的本机接入与停用
 
-[下载 v0.11.1](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.1) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.1/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.1/examples-multilang.zip)
+[下载 v0.11.2](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.2) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.2/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.2/examples-multilang.zip)
 
 **Apple 芯片 Mac** 可以按项目接入 Codex、Cursor、Claude Code 和 Qwen Code。**Windows x64** 支持粘贴要求、选区快捷键和项目报告跟踪，暂不接收客户端或命令行事件。两个系统都能跟踪一份项目内的 JUnit XML，核对多项要求，也可以授权运行可信脚本。只看报告可以直接拖入文件。
 
@@ -46,6 +46,12 @@
 - **只改了业务实现**　助手还须在就绪后收到该会话的启动通知，并看到原会话按指引报告仍缺断言，才可提醒补测一次。未取得真实新增用例前不能确认通过或发起修复。
 
 这些说明由原会话提供，用户无需填写。只有结束状态、成功声明或文件变化都不够。助手不会从旧对话补录指令。请核对同一项目根目录、开发记录、实际文件和报告。
+
+<a id="resume-comparison"></a>
+
+**验收助手重启了，开发会话还在使用。** 直接输入照常以指令提交通知为准。若使用转交工具且缺少本次启动通知，在已启用独立审查或项目记忆的项目中，点 **自动验收设置 → 核对旧会话**，核实目录并确认。本次打开期间有效，随时可停用。旧项目不会自动开启。
+
+转交工具在消息送达后，可将下文命令中的 `origin` 替换为 `compare`。标准输入仍为原始业务文字。发送工具在本机计算绑定项目、会话与轮次的 SHA-256 指纹，发给本机助手的比对回执不带正文。只有本轮回复的完整引文和指纹匹配，且有实际新增测试及交付说明，才可按项目既有权限继续。引文与指纹只统一换行格式和首尾空白，差异不会自动纠正。指纹可以核对内容，不能认证发送方。请仅在可信项目和可信本机启用。单独的指纹不触发任何执行。原文回执的权限条件不变。
 
 <a id="sender-receipt"></a>
 
