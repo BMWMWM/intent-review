@@ -187,3 +187,11 @@ test('只有仍受跟踪且存在有效关联的 XML 才可恢复，取消跟踪
   store.save(tree,[{...item,retired:'取消'}],item.binding.path)
   assert.equal(store.get(tree).report,'')
 })
+
+test('跳过绑定的选择仅按当前项目相对路径恢复，外部路径不会保留',async t=>{
+  const {store}=await fixture(t)
+  store.save(tree,[{...row(),binding:null,skipReport:'结果.xml'}])
+  assert.equal(store.get(tree).rows[0].skipReport,'结果.xml')
+  store.save(tree,[{...row(),binding:null,skipReport:'../结果.xml'}])
+  assert.equal(store.get(tree).rows[0].skipReport,undefined)
+})

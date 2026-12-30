@@ -263,32 +263,72 @@ function initIPC(){
   else return {ok:false,error:'无效的留存操作。'}
   return {ok:true}
  })
- handle('choose-runner',async(tree,automatic)=>{
-   if(!tracker||!watch||watch.identity!==tree||watch.paused||!watch.reports.length||runnerBusy||execution)return {ok:false,error:'请先跟踪一份项目报告，或等待当前检查结束。'}
-   const mine=epoch,version=grantVersion,report=watch.reports[0],root=watch.root
-   const same=()=>mine===epoch&&version===grantVersion&&watch?.identity===tree&&watch.reports[0]===report&&!quitting
+ handle('choose-runner',async(tree,automatic,options)=>{
+   const mode=options?.kind
+   const smart=['recommend','browse','generate'].includes(mode)
+   if(!tracker||!watch||watch.identity!==tree||watch.paused||(!smart&&!watch.reports.length)||runnerBusy||execution)return {ok:false,error:'请先打开项目并等候当前检查结束。'}
+   const mine=epoch,version=grantVersion,root=watch.root
+   let selected=watch.reports[0],report=selected,entry,generated
+   const same=()=>mine===epoch&&version===grantVersion&&watch?.identity===tree&&watch.reports[0]===selected&&!quitting
    runnerBusy=true
    try{
-    const r=await dialog.showOpenDialog(win,{title:'选择已检查过的本机 Node.js 测试脚本',defaultPath:root,filters:[{name:'本机测试脚本',extensions:['mjs','cjs','js']}],properties:['openFile','dontAddToRecent']})
-    if(r.canceled||!same())return {cancel:true}
+    if(smart){
+     const {recommend}=await importFile('code/contracts.mjs')
+     const rec=recommend(tracker.state?.files||{},selected)
+     report=selected||'结果.xml'
+     if(mode==='recommend'){
+      if(!rec.entry||rec.entry!==options.entry||options.report!==rec.report)return {ok:false,error:'推荐入口或报告已变化，请重新选择。'}
+      entry=path.join(root,rec.entry);report=rec.report
+     }
+     if(mode==='generate'){
+      const {generate,saveGenerated}=await importFile('desktop/generator.mjs')
+      const info=generate(options.titles)
+      if(!same()||!Object.hasOwn(tracker.state.files,info.file))return {cancel:true}
+      const w=await dialog.showMessageBox(win,{type:'question',title:'生成可执行用例',defaultId:1,cancelId:1,noLink:true,
+       message:'在当前项目生成测试文件？',
+       detail:`${root}\n\n从 ${info.file} 生成 ${options.titles.length} 条断言。创建 ${info.entry}，不会覆盖已有代码。请确认这些预期来自真实要求。\n\n${options.titles.slice(0,5).join('\n')}${options.titles.length>5?'\n其余请核对验收清单。':''}\n\n生成后还需单独授权运行。取消运行时保留生成的文件。`,
+       buttons:['生成测试文件','取消']})
+      if(w.response!==0||!same()||execution)return {cancel:true}
+      generated=await saveGenerated(root,tree,options.titles)
+      entry=path.join(root,generated.entry);report=generated.report
+     }
+    }
+    if(!entry){
+     const r=await dialog.showOpenDialog(win,{title:'选择项目中的 Node.js、Python 或 Java 测试入口',defaultPath:root,filters:[{name:'本机测试入口',extensions:['mjs','cjs','js','py','java']}],properties:['openFile','dontAddToRecent']})
+     if(r.canceled||!same())return {cancel:true}
+     entry=r.filePaths[0]
+    }
+    if(!same())return {cancel:true}
     const {prepare}=await importFile('desktop/test-runner.mjs')
-    const checked=await prepare(root,r.filePaths[0],report)
+    const checked=await prepare(root,entry,report)
     if(!same()||checked.worktree!==tree)return {cancel:true}
+    if(generated){
+      const {digest}=await importFile('tracker/project.mjs')
+      if(checked.hash!==digest(generated.source))return {ok:false,error:'生成的测试文件已变化，未授权运行。'}
+    }
     const auto=automatic===true
+    const behavior=smart?'有验收要求时运行，之后新要求或代码变化稳定时自动复验。仅自动关联唯一同名用例。':auto?'确认后立即运行，随后在跟踪的代码变化稳定时自动重跑。':'确认后立即运行，之后仅在你点击运行时重跑。'
     const d=await dialog.showMessageBox(win,{type:'warning',title:'运行本机测试',defaultId:1,cancelId:1,noLink:true,
       message:auto?'允许此项目自动运行指定测试？':'允许本轮运行指定测试？',
-      detail:`项目　${root}\n脚本　${checked.entry}\n读取报告　${report}\n\n${auto?'确认后立即运行，随后在跟踪的代码变化稳定时自动重跑。':'确认后立即运行，之后仅在你点击运行时重跑。'}每次最多运行两分钟。\n\n脚本和依赖以当前账户权限运行，可以读写文件和访问网络。请只授权可信项目。\n\n本次授权不会保存。发现入口内容变化、重新选择报告、切换项目、暂停跟踪或退出时撤销授权。`,
+      detail:`项目　${root}\n脚本　${checked.entry}\n运行环境　${checked.runtimeLabel}\n${checked.runtimePath}\n更新报告　${report}${checked.runtimeLabel.includes('unittest')?'\n运行本文件中的标准单元测试，由助手写入报告。':''}\n\n${behavior}每次最多运行两分钟。\n\n请确认脚本、依赖和用例断言可信。它们以当前账户权限运行，可以读写文件和访问网络。授权仅本次有效，入口变化、换报告、切换项目、暂停跟踪或退出时撤销。`,
       buttons:[auto?'允许自动运行':'允许手动运行','取消']})
     if(d.response!==0||!same()||execution)return {cancel:true}
     const state=await tracker.refresh()
     if(!same()||execution)return {cancel:true}
     if(!state?.complete||state.worktree!==tree||state.files[checked.entry]!==checked.hash)
      return {ok:false,error:'无法确认测试入口与项目快照一致，请选择跟踪范围内的脚本并重新授权。'}
-    plan={checked,automatic:auto,lastAuto:'',triggers:[]}
-    return {ok:true,entry:checked.entry,automatic:auto}
-   }catch{return {ok:false,error:'不能使用此脚本，请选择已打开项目内、非链接的本机测试文件。'}}
+    if(selected!==report){
+     const old=watch.reports
+     watch.reports=[report];selected=report
+     try{await tracker.setReports(watch.reports)}catch(e){if(same())watch.reports=old;throw e}
+     if(!same()||execution)return {cancel:true}
+    }
+    plan={checked,automatic:auto,smart,lastAuto:'',triggers:[]}
+    return {ok:true,entry:checked.entry,report,runtimeLabel:checked.runtimeLabel,automatic:auto,smart}
+   }catch(error){return {ok:false,error:error?.code==='RUNTIME_UNAVAILABLE'?error.message:'不能使用此入口或报告，请核对项目路径、文件格式和是否重名。'}}
    finally{runnerBusy=false}
  })
+
  handle('stop-runner',tree=>{
    if(tree!==watch?.identity)return {ok:false}
    revokeRunner()
@@ -308,7 +348,7 @@ function initIPC(){
     if(automatic){
       const now=Date.now()
       saved.triggers=saved.triggers.filter(t=>now-t<60000)
-      if(saved.lastAuto===revision||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
+      if((!saved.smart&&saved.lastAuto===revision)||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
       saved.triggers.push(now)
     }
     saved.lastAuto=revision

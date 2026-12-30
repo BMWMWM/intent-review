@@ -26,7 +26,7 @@ function minimal(rows,tree){
      ref:{worktree:tree,snapshot:version,files,complete}}
   })
   return {id:clean(row.id),title:clean(row.title),at:clean(row.at,35),source:clean(row.source,50),
-    retired:row.retired?'此前已撤回。':'',binding,history}
+    skipReport:relative(row.skipReport)?row.skipReport:undefined,retired:row.retired?'此前已撤回。':'',binding,history}
  })
 }
 function associated(rows,file){

@@ -48,3 +48,11 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .suppressed p{font-size:13px;margin:8px 0}
 .prefsActions{margin:14px 0 22px}
 @media(max-width:800px){.flowBar{padding:13px}.flowBar .fill{min-width:100%}.flowBar .actions{gap:5px}.flowBar .actions button{font-size:13px;padding:8px}.formActions button{font-size:13px;padding:9px}.flowBar h3{font-size:14px}}
+
+.casePlan{margin:14px 0;padding:12px 15px;background:var(--wash);border-radius:10px;overflow-wrap:anywhere}
+.casePlan>summary{color:var(--main);cursor:pointer;font-size:14px;font-weight:600}
+.casePlan[open]>summary{margin-bottom:10px}
+.caseSteps{margin:14px 0;font-size:14px;line-height:1.65}
+.caseSteps p{margin:3px 0;color:var(--muted);font-size:13px}
+.flowBar .actions{justify-content:flex-end;min-width:0;max-width:100%}
+@media(max-width:800px){.flowBar .actions{justify-content:flex-start}.casePlan{padding:12px}.prefsActions button{white-space:normal}}
