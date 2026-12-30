@@ -2,7 +2,8 @@ import {interpret, sanitize} from './engine.mjs'
 
 // Only discard identifiable work instructions. Unknown language stays reviewable.
 const edit=/^(?:改动?|修改|更改|变更|新增|编辑|动|修复|替换|调整|写入|保存|碰)(?:任何|其他|其它|别的|这个|这两个|原有的?|原来的?|相关的?)?(.+)$/
-const artifact=/^(?:源?文件|源?代码|源码|测试(?:代码|文件|用例)?|实现|这一?行|第\d+行|[^\s，,]+\.[a-z0-9]{1,8})$/i
+const artifact=/^(?:源?文件|源?代码|源码|测试(?:代码|文件|用例)?|(?:运行|测试)?脚本|实现|这一?行|第\d+行|[^\s，,]+\.[a-z0-9]{1,8})$/i
+const acknowledgement=/^(?:你[们]?好|您好|在吗|嗯+|哦+|收到|好的?|行|可以|谢谢|辛苦了|明白了?|继续|继续吧|开始吧|先这样|知道了|就这样|没问题|没错|对|好吧|ok)[.!！]*$/i
 const reply=/^(?:结果只需)?(?:用|以|给我)?(?:一句话|一行|中文|简短|简要|简洁地?)?(?:告诉我|说|回答|回复|汇报|报告|说明|指出|列出|给出|输出|返回)(?:一下)?(.+?)(?:即可|就好)?$/
 const summary=/^(?:一行|简短|简要)?(?:哪一?项(?:不符合要求|失败|有问题)|是否通过|修?改了(?:什么|哪里|哪一?行)|改动|修改(?:位置|内容)|文件名|行号|(?:执行|运行|测试|修改)?(?:结果|摘要)|退出码|命令|错误信息|失败项|结论|原因|失败|成功|测试条数|失败数)$/
 const directions = [
@@ -18,6 +19,7 @@ const directions = [
   /^(?:(?:原有?|现有|已有)?测试(?:命令)?[:：]?)?['"“（(]?(?:(?:node|python3?|deno|bun)\S*\.(?:[cm]?[jt]s|py)|(?:npm|yarn|pnpm)(?:run)?test|pytest|gotest|cargotest)['"”）)]?(?:验证修复(?:效果|结果))?$/i,
   // Acknowledgements, output format, other working instructions.
   /^(?:回复|回答|说|回|答|返回)[“「'"‘]?(?:收到|好的|明白|已收到|ok)[”」'"’]?$/i,
+  /^(?:把|将)(?:执行|测试|运行)?(?:结果|退出码|结论)(?:告诉我|发给我|回复给我)$/,
   /^(?:回复|回答|输出|返回)(?:的)?格式[:：为是].+/,
   /^(?:用|以|按)?(?:一句话|一行|中文|简短|简要|简洁地?|JSON|Markdown|表格)(?:回复|回答|说明|汇报|返回|输出|总结)(?:即可|就好)?$/i,
   /^(?:解释|多说|展开|提交(?:代码)?|推送|发布|部署|命令|(?:其他|任何)(?:事|操作|修改|改动))$/
@@ -39,6 +41,7 @@ function direction(part) {
 }
 
 function operation(text) {
+  if(acknowledgement.test(text))return true
   // Unqualified response values can be API requirements.
   if(/^(?:不要|不应|不得|禁止)?返回(?:成功|失败|结果|错误信息)$/.test(text))return false
   return text.replace(/[\s*\x60]+/g,'').replace(prefix,'')
@@ -57,7 +60,7 @@ function extract(text) {
 
 // Skip complete quoted spans, including their punctuation. An unmatched quote
 // cannot swallow later instructions. Preserve the consequence of a condition.
-const punctuation=/“[^“”\r\n]*”|「[^「」\r\n]*」|‘[^‘’\r\n]*’|"[^"\r\n]*"|\x60[^\x60\r\n]*\x60|([，,。；;！？\r\n])/gu
+const punctuation=/“[^“”\r\n]*”|「[^「」\r\n]*」|‘[^‘’\r\n]*’|"(?:\\[^\r\n]|[^"\\\r\n])*"|\x60[^\x60\r\n]*\x60|([，,。；;！？\r\n])/gu
 const condition=/^(?:如果|若|当(?!前)|除非|只要|一旦|即使|对于|只在).+|(?:时|后|前|情况下|的话)$/
 const newItem=/^(?:同时|还要|新增|另外|再加|请|取消|撤回|保留|不要|导出|搜索|支持|打印|并且|空列表|禁止|空结果|列表|另加|还需|无数据|增加|如果)/
 function clauses(raw) {
@@ -77,7 +80,8 @@ function clauses(raw) {
       const nextOp=operation(next)
       if(current&&(op!==nextOp||newItem.test(next))&&(op||!condition.test(previous)))finish()
       if(!current)op=nextOp
-      current+=current?separator+next:next
+      // Preserve spaces after commas inside data, e.g. add(2, 3).
+      current+=current?separator+part:next
       previous=next
     }
     separator=hit[1]
@@ -87,7 +91,8 @@ function clauses(raw) {
 }
 
 function normalize(title) {
-  return title.trim().replace(/^(?:请(?!求|假|款)|同时|另外|还要|并且|还需)\s*/,'').replace(/[。！]+$/,'').replace(/\s+/g,' ')
+  return title.trim().replace(/^(?:请(?!求|假|款)|同时|另外|还要|并且|还需)\s*/,'').replace(/[。！]+$/,'')
+    .replace(/"(?:\\.|[^"\\])*"|\s+/g,part=>part.startsWith('"')?part:' ')
 }
 
 function proposal(title,active) {
