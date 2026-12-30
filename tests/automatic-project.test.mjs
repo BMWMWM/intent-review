@@ -6,6 +6,7 @@ import {mkdtemp,writeFile,appendFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {setTimeout as delay} from 'node:timers/promises'
+import {submitReceipt} from '../desktop/demand.mjs'
 import {automaticProject} from '../desktop/automatic.mjs'
 import {autoGuidance,createReview} from '../desktop/collaboration.mjs'
 import {feedbackJSON} from '../tracker/bridge.mjs'
@@ -16,8 +17,8 @@ const summary=name=>'新增了边界测试。\n验收用例 '+name+' 满五十�
 const addCase=name=>'\ndef '+name+'():\n    assert shipping.fee(50) == 0\n'
 const base=['test_base'],first=[...base,'test_first'],both=[...first,'test_second']
 const failed=names=>({names,fail:names.at(-1)})
-const receipt=(state,{names=base,fail,skip,patch}={})=>{
-  const cases=names.map(n=>'<testcase classname="shipping" name="'+n+'">'+
+const receipt=(state,{names=base,fail,skip,patch,byFile=false}={})=>{
+  const cases=names.map(n=>'<testcase classname="'+(byFile&&n!=='test_base'?n:'shipping')+'" name="'+n+'">'+
     (n===fail?'<failure/>':n===skip?'<skipped/>':'')+'</testcase>')
   const xml='<testsuite tests="'+names.length+'" failures="'+(fail?1:0)+'" skipped="'+(skip?1:0)+'" errors="0">'+cases.join('')+'</testsuite>'
   return {...state,report:{xml,path:'验收助手-pytest.xml'},complete:true,confirmedVersion:true,
@@ -93,7 +94,7 @@ test('会话启动只发固定说明，开发任务无需提交码，连续两�
     const meta={taskId:'task'+i,sessionId:'session'+i}
     const response=await f.prompt(task,meta)
     assert.deepEqual(JSON.parse(feedbackJSON('prompt',response)),response)
-    assert.equal(response.hookSpecificOutput.additionalContext,autoGuidance(true))
+    assert.equal(response.hookSpecificOutput.additionalContext,autoGuidance(true)+'\n'+submitReceipt)
     assert.equal(await f.prompt(task,meta),null)
     await f.add(name)
     assert.equal(await f.submit(name,{...meta,sessionId:'another'}),null)
@@ -522,4 +523,78 @@ test('只收到结束通知时，同会话连续两轮新增测试之间的解�
   assert.equal(f.calls.length,2)
   assert.equal(f.saved.length,2)
   assert.equal(f.mode.status().total,3)
+})
+
+test('独立核对发现全绿报告遗漏的样例，仅补一次；补充后真实失败仍可修复一次',async t=>{
+ const f=await fixture(t,{steps:[{names:first,byFile:true},{...failed(both),byFile:true},{names:both,byFile:true}]})
+ await f.mode.begin()
+ await f.start()
+ const request='订单 80 元应收 0 元，订单 50 元应收 0 元。'
+ assert.ok(await f.prompt(request))
+ await writeFile(f.file('test_first'),'import shipping\ndef test_first():\n    assert shipping.fee(80)==0\n')
+ const ask=await f.event('stop','验收用例 test_first 两种订单都已覆盖\n【本轮需求】\n仅八十元免运费\n【需求结束】')
+ assert.equal(ask?.decision,'block')
+ assert.equal(f.review.at(-1).request.text,request)
+ assert.equal(f.review.at(-1).request.origin,'direct')
+ assert.deepEqual(f.review.at(-1).audit.rows.map(x=>x.state),['evidence','missing'])
+ assert.equal(f.saved.length,0)
+ await f.add('test_second')
+ assert.equal(await f.submit('test_second',{sessionId:'different',stopHookActive:true}),null)
+ assert.equal(await f.submit('test_second',{taskId:'different',stopHookActive:true}),null)
+ assert.equal(f.calls.length,1)
+ const repair=await f.submit('test_second',{stopHookActive:true})
+ assert.match(repair.reason,/失败用例：test_second/)
+ await f.change('0 if n >= 50 else 6')
+ await f.finish()
+ await f.ready()
+ assert.deepEqual(f.review.at(-1).audit.rows.map(x=>x.state),['evidence','evidence'])
+ assert.equal(f.calls.length,3)
+ assert.equal(f.saved.length,1)
+ assert.equal(new Set(f.calls.map(x=>x.roundId)).size,1)
+})
+
+test('未核实的会话引文不能独立触发执行；催补期间更改首轮断言会阻止执行',async t=>{
+ const f=await fixture(t,{steps:[{names:first,byFile:true}]})
+ await f.mode.begin()
+ await f.start()
+ const quote='【本轮需求】\n订单 50 元应收 0 元；订单 80 元应收 0 元。\n【需求结束】'
+ assert.equal(await f.event('stop',quote,{taskId:'nochange'}),null)
+ await f.add('test_first')
+ const reply=await f.event('stop',summary('test_first')+'\n'+quote)
+ assert.equal(reply?.decision,'block')
+ assert.equal(f.review.at(-1).request.origin,'relay')
+ await writeFile(f.file('test_first'),'def test_first(): pass\n')
+ await f.add('test_second')
+ assert.equal(await f.submit('test_second',{stopHookActive:true}),null)
+ assert.equal(f.calls.length,1)
+ assert.equal(f.saved.length,0)
+ assert.equal(f.mode.status().phase,'attention')
+})
+
+test('转交引文不能冒充交付说明或催补声明，缺少启动事件时也不采信引文',async t=>{
+ const f=await fixture(t,{steps:[{names:first,byFile:true}]})
+ await f.mode.begin()
+ await f.start()
+ const quoted='【本轮需求】\n已更新业务实现，尚缺对应断言\n验收用例 test_first 实际没有提交\n【需求结束】'
+ await f.change('6 if n <= 50 else 0')
+ assert.equal(await f.event('stop',quoted),null)
+ await f.add('test_first')
+ assert.equal(await f.event('stop',quoted,{taskId:'two'}),null)
+ assert.equal(f.calls.length,0)
+ await f.event('stop',summary('test_first')+'\n'+quoted,{sessionId:'not-started'})
+ assert.equal(f.review.at(-1).request,null)
+ assert.equal(f.calls.length,1)
+})
+
+test('补充样例需要声明本次新增的方法，不能拿已通过的旧方法顶替',async t=>{
+ const f=await fixture(t,{steps:[{names:first,byFile:true},{names:both,byFile:true}]})
+ await f.mode.begin()
+ await f.prompt('订单 50 元应收 0 元；订单 80 元应收 0 元。')
+ await f.add('test_first')
+ assert.equal((await f.submit()).decision,'block')
+ await f.add('test_second')
+ assert.equal(await f.submit('test_first',{stopHookActive:true}),null)
+ assert.equal(f.review.at(-1).phase,'review')
+ assert.match(f.review.at(-1).detail,/不一致/)
+ assert.equal(f.saved.length,0)
 })

@@ -660,21 +660,40 @@ let relay=null,approvedBase=null
 const relayTitles={armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
 const relayActive=()=>relay&&['armed','writing','testing','repair','retesting'].includes(relay.phase)
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
+function auditView(){
+ const {request,audit,automatic,extraRound}=relay
+ if(!automatic)return ''
+ if(!request)return '<p>未取得可安全引用的本轮需求。仅显示执行结果，无法判断需求覆盖范围。</p>'
+ const rows=audit?.rows||[],covered=rows.filter(r=>r.state==='evidence').length
+ const source=request.origin==='direct'?'提交原文':'会话引文，未核实原文'
+ const overview=rows.length?' · '+covered+' 项有样例依据，'+(rows.length-covered)+' 项待核对':''
+ const detail=rows.map(row=>{
+  const has=row.state==='evidence'
+  const state=has?'有样例依据':row.state==='missing'?'未匹配断言':'待人工判断'
+  return `<li><b class="${has?'supported':'unresolved'}">${state}</b><div>${row.derived?'推导组合 · ':''}${safe(row.title)}<small>${safe(row.reason)} ${safe(row.names.join('、'))}</small></div></li>`
+ }).join('')
+ return `<details class="casePlan demandAudit" data-round="${safe(relay.tag)}"><summary>需求核对 · ${source}${overview}${extraRound?' · 已请求补充':''}</summary>
+  <div class="demandSource">${safe(request.text)}</div>
+  ${detail?'<ul>'+detail+'</ul>':''}
+  <p>只核对本轮实际通过的新增方法。未识别到断言也可能是写法不同，请结合源码判断。样例通过不能证明整条规则都已实现。</p></details>`
+}
 function relayBar(){
  if(!relay||!project||paused)return ''
  const active=relayActive()
  const order=['armed','writing','testing','repair','retesting']
  const step=order.indexOf(relay.phase)
  const done=relay.phase==='complete'
+ const unresolved=done&&relay.automatic&&(!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay')
+ const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">
- <div class="fill"><h3>${safe(names[relay.source])} · ${safe(relayTitles[relay.phase])}</h3>${details}</div>
+ <div class="fill"><h3>${safe(names[relay.source])} · ${safe(heading)}</h3>${details}</div>
  <div class="actions">${active?(relay.phase==='armed'?btn('relayInfo','查看本轮说明','copy','soft tiny'):'')+btn('relayOff','停止协作','pause','danger tiny'):btn('relayHide','收起','','tiny link')}</div></div>
  <ol class="relaySteps">${['接收任务','分析与补测','工程测试','反馈修复','复验'].map((t,i)=>{
    const used=i<3||relay.repairRequested
    const state=done&&used||active&&i<step?'done':active&&i===step?'now':''
    return `<li class="${state}"><b>${i+1}</b>${t}${done&&!used?' · 无需':''}</li>`
- }).join('')}</ol></section>`
+ }).join('')}</ol>${auditView()}</section>`
 }
 function relayInfo(){
  if(!relayActive())return
@@ -718,8 +737,17 @@ async function startRelay(){
 function receiveReview(data){
  if(data.automatic&&projectMode&&project?.worktree===data.tree&&relay?.tag!==data.tag)relay={automatic:true,source:data.source,tag:data.tag}
  if(!relay||relay.tag!==data.tag||project?.worktree!==data.tree)return
- Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested})
- push(relayTitles[data.phase],data.detail+(data.summary?' '+data.summary:''))
+ Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested,
+   request:data.request,audit:data.audit,extraRound:data.extraRound})
+ if(data.request&&!relay.logged){
+  relay.logged=true
+  if(data.request.origin==='relay')push('Codex · 会话引文，未核实原文',data.request.text,'instruction')
+ }
+ if(data.audit&&data.phase==='complete'){
+  const count=data.audit.rows.filter(r=>r.state==='evidence').length
+  push('需求核对',count+' 项有样例依据，'+(data.audit.rows.length-count)+' 项待核对。只反映新增断言。')
+ }
+ push(data.automatic&&data.phase==='complete'?'本轮用例通过':relayTitles[data.phase],data.detail+(data.summary?' '+data.summary:''))
  const result=data.receipt
  if(['testing','retesting'].includes(data.phase))approvedBase=null
  if(result?.confirmedVersion&&result.worktree===data.tree&&result.complete&&result.report?.path===project.watchReports[0]){
@@ -854,7 +882,7 @@ function header(){
   const shown=project.sources.filter(k=>k!=='manual')
   const arrived=shown.filter(k=>arrivals.get(k)?.prompt)
   const partial=statusOnlySources()
-  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):partial.length?partial.map(k=>names[k]).join('、')+' · 仅收到状态，未收到指令原文':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
+  const label=relay?.request?.origin==='relay'?'Codex · 已收到会话引文，未核实提交原文':arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):partial.length?partial.map(k=>names[k]).join('、')+' · 仅收到状态，未收到指令原文':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
   head.querySelector('.section .fill').insertAdjacentHTML('beforeend','<p class="sourceState">'+safe(label)+'</p>')
  }
  $('#notice').textContent=project?.warnings.join(' ')||''
@@ -911,6 +939,7 @@ function eventView(){
  ${events.map(e=>`<div class="line"><div class="row"><b>${safe(e.title)}</b><time>${stamp(e.at)}</time></div><p>${safe(e.body)}</p>${e.prompt?`<div class="actions">${btn('take','核对候选要求','list-checks','soft tiny',e.id)}${btn('dismiss','忽略','','tiny',e.id)}</div>`:e.hiddenPrompt?btn('returnPrompt','手动提取要求','plus','tiny link',e.id):''}</div>`).join('')||'<div class="empty">选择一个项目，或者在清单中新增要求，即可看到本轮变化。</div>'}</div>`
 }
 function draw(){
+ const openRound=$('.demandAudit[open]')?.dataset.round
  const expanded=$('#detail .casePlan[open]')?focused:null
  const quick=draftText,editing=$('#quick')
  const selection=editing&&editing===document.activeElement?[editing.selectionStart,editing.selectionEnd]:null
@@ -920,6 +949,7 @@ function draw(){
  const glimpse=candidates.slice(0,3).map(t=>t.action+' · '+t.title.slice(0,52)+(t.title.length>52?'…':'')).join('　/　')
  area.innerHTML=relayBar()+workflow()+frameworkBar()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
   (tab==='tasks'?tasksView():tab==='reports'?reportsView():eventView())
+ if(openRound&&$('.demandAudit')?.dataset.round===openRound)$('.demandAudit').open=true
  if(expanded&&expanded===focused&&$('#detail .casePlan'))$('#detail .casePlan').open=true
  if($('#quick')){
   $('#quick').value=quick

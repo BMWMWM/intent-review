@@ -115,3 +115,11 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 @media(max-width:680px){.firstRun button,.sourceTools .actions button,.intro .actions button{white-space:normal;padding:9px 10px;font-size:13px}.firstRun>.setupItem{margin:12px 0}.projectAuto .fill{min-width:100%}}
 @media(max-width:800px){.welcome{grid-template-columns:minmax(0,1fr)}.welcome>*,.intro>div{min-width:0}}
 @media(max-width:410px){.intro .art{gap:8px}.intro .art span{width:48px;height:48px}.intro .art .steps{width:26px}.intro .actions{align-items:stretch}}
+.demandAudit{margin:13px 0 0}
+.demandAudit .demandSource{white-space:pre-wrap;max-height:10em;overflow:auto;line-height:1.7}
+.demandAudit ul{padding:0;margin:12px 0;list-style:none}
+.demandAudit li{display:grid;grid-template-columns:7em minmax(0,1fr);gap:9px;padding:7px 0;align-items:baseline}
+.demandAudit small{display:block;color:var(--muted);font-size:12px}
+.demandAudit .supported{color:var(--green)}
+.demandAudit .unresolved{color:#8d4d12}
+@media(max-width:560px){.demandAudit li{grid-template-columns:1fr;gap:2px}}
