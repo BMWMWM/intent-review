@@ -89,6 +89,7 @@ function statements(body){
  const python=/^\s*(?:async +)?def\s/.test(body)
  let depth=0,part=[],start=0
  const rows=[]
+ const continuation=/[ \t\f]*\./y
  function finish(){
   if(part.length)rows.push(part)
   part=[]
@@ -105,6 +106,8 @@ function statements(body){
   if(t===')'||t===']')depth--
   if(depth<0||depth>30)return []
   if(t==='\n'||t.startsWith('\r')||t===';'||t==='{'||t==='}'){
+   continuation.lastIndex=start
+   if(!depth&&!python&&(t==='\n'||t.startsWith('\r'))&&(part.at(-1)==='.'||continuation.test(body)))continue
    if(!depth)finish()
    else if(t==='{'||t==='}')part.push(t)
    continue
@@ -122,7 +125,7 @@ function literal(parts,locals){
  else if(parts.length===2&&parts[0]==='-')raw='-'+parts[1]
  else return
  if(raw.length>520)return
- if(isId(raw))return locals.get(raw)
+ if(isId(raw))return locals?.get(raw)
  if(decimal.test(raw.replace(/[LlFfDd]$/,'')))return {value:num(raw.replace(/[LlFfDd]$/,''))}
  if(/^["']/.test(raw)){
   const escapes={n:'\n',r:'\r',t:'\t',f:'\f',b:'\b','"':'"',"'":"'",'\\':'\\'}
@@ -201,37 +204,71 @@ function columns(parts,kind,locals){
  }
  return sequence(result)
 }
-function constructed(parts,locals){
- if(parts[0]!=='new')return
- const call=argumentsOf(parts.slice(1))
- if(!call||!isId(call.head.at(-1))||!call.head.every((t,i)=>i%2?t==='.':isId(t)))return
- const source=scalar(call.args[0],locals)?.value
- if(source?.startsWith('s:'))return {source}
+// Only strip explicitly recognized configuration calls. A reset, a setter
+// changing the input or an arbitrary transformation breaks the evidence link.
+const boolOption=/^set(?:IgnoreEmptyTokens|EmptyTokenAsNull|KeepEmpty|IgnoreEmpty|PreserveEmptyTokens|TrimTokens|Trim)$/
+const charOption=/^set(?:QuoteChar|DelimiterChar|EscapeChar)$/
+function constantOption(call){
+ if(call.head.at(-2)!=='.'||call.args.length!==1||call.args[0].length!==1)return false
+ const key=call.head.at(-1),arg=call.args[0][0]
+ if(boolOption.test(key))return arg==='true'||arg==='false'
+ if(!/^["']/.test(arg))return false
+ const value=literal([arg])?.value
+ if(charOption.test(key))return arg.startsWith("'")&&value?.length===3
+ return key==='setDelimiterString'&&arg.startsWith('"')&&value?.length>2
+}
+function configured(parts,locals){
+ // Follow one constructor or its local binding through at most six options.
+ let options=0
+ while(parts.length>1){
+  const call=argumentsOf(parts)
+  if(!call)return
+  if(constantOption(call)){
+   if(++options>6)return
+   parts=call.head.slice(0,-2)
+   continue
+  }
+  const type=call.head.slice(1)
+  if(call.head[0]!=='new'||!isId(type.at(-1))||!type.every((t,i)=>i%2?t==='.':isId(t)))return
+  if(!call.args.slice(1).every(a=>scalar(a,locals)?.value!==undefined))return
+  const source=scalar(call.args[0],locals)?.value
+  if(source?.startsWith('s:'))return {source,options}
+  return
+ }
+ const obj=locals.get(parts[0])
+ if(obj?.source&&options+obj.options<=6)return {source:obj.source,options:options+obj.options}
 }
 function listInput(parts,locals){
  const get=argumentsOf(parts)
- if(get?.args.length===1&&!get.args[0].length&&get.head.at(-2)==='.'&&/^get[A-Z]\w*$/.test(get.head.at(-1))){
-  const receiver=get.head.slice(0,-2)
-  return (constructed(receiver,locals)??scalar(receiver,locals))?.source
+ if(get?.args.length===1&&!get.args[0].length&&get.head.at(-2)==='.'){
+  if(!/^get(?:TokenList|TokenArray|Tokens|List|Result|Fields|Columns)$/.test(get.head.at(-1)))return
+  return configured(get.head.slice(0,-2),locals)?.source
  }
  return resolve(parts,locals)?.input
 }
 function examples(body){
  const locals=new Map(),found=new Set()
+ // A mutable parser passed to another function or aliased by a new binding
+ // can change its input without another assignment to the original variable.
+ function invalidate(tokens){
+  for(const t of tokens)if(locals.get(t)?.source)locals.delete(t)
+ }
  for(const row of statements(body)){
+  if(row[0]==='.'){locals.clear();continue}
   const eq=row.indexOf('=')
   if(eq>0){
+   invalidate(row.slice(eq+1))
    const name=row[eq-1]
    if(isId(name)&&row.slice(0,eq).every(isId)){
     const parts=row.slice(eq+1)
-    locals.set(name,constructed(parts,locals)??resolve(parts,locals))
+    locals.set(name,configured(parts,locals)??resolve(parts,locals))
    }
    else locals.clear()
    continue
   }
   if(row.some((x,i)=>(x==='+'||x==='-')&&row[i+1]===x))locals.clear()
   if(locals.get(row[0])?.source){
-   if(!/^\w+\.set[A-Z]\w*\((?:true|false)\)$/.test(row.join('')))locals.delete(row[0])
+   locals.set(row[0],configured(row,locals))
    continue
   }
   let a,b,op,kind
@@ -241,9 +278,9 @@ function examples(body){
    kind='python';op=row[cmp];a=row.slice(1,cmp);b=row.slice(cmp+1)
   }else{
    const call=argumentsOf(row)
-   if(!call||call.args.length!==2)continue
+   if(!call||call.args.length!==2){invalidate(row);continue}
    const head=call.head.join('')
-   if(!/^(?:(?:org\.junit\.(?:jupiter\.api\.)?)?Assertions?\.|self\.)?assert(?:Not|Array)?Equals?$/.test(head))continue
+   if(!/^(?:(?:org\.junit\.(?:jupiter\.api\.)?)?Assertions?\.|self\.)?assert(?:Not|Array)?Equals?$/.test(head)){invalidate(row);continue}
    kind=head.includes('ArrayEqual')?'array':'list'
    op=head.includes('NotEqual')?'!=':'=='
    ;[a,b]=call.args

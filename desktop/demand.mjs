@@ -1,6 +1,7 @@
 // Only the original submit event is authoritative. A relay quote can help
 // find missing evidence, but cannot enable a run or override a restriction.
 import {mask} from '../tracker/bridge.mjs'
+import {defaultEvidence} from './default-values.mjs'
 import {auditObligations} from './obligations.mjs'
 import {executedMethods} from './evidence-methods.mjs'
 
@@ -39,7 +40,8 @@ export function adjacentSample(text){
 export async function inspectDemand(request,project,base,state,added){
  if(!request)return null
  const methods=await executedMethods(project,base,state,added)
- const rows=auditObligations(request.text,methods)
+ const branches=defaultEvidence(request.text,methods)
+ const rows=branches.length?branches:auditObligations(request.text,methods)
  const challenge=adjacentSample(request.text)
  if(challenge&&rows.length<12){
   const [row]=auditObligations(challenge,methods)

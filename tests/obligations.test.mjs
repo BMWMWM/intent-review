@@ -179,3 +179,49 @@ test('多列顺序、列数、源输入或断言对象错误均不匹配，不�
  assert.deepEqual(rows[0].names,[])
  assert.deepEqual(states(verify('「A,B」应拆成两列；「A,B」应拆成「A」与其他内容；「A,B」应拆成「A」或者「B」')),['unknown','unknown','unknown'])
 })
+
+test('同一输入构造后链式设置常量再取列，保持前置、中间、末尾空列',()=>{
+ const rows=verify('「A01::::HZ::」应拆成「A01」「」「HZ」「」；「::B02」应拆成「」「B02」',
+   `assertEquals(Arrays.asList("A01", "", "HZ", ""), new StringTokenizer("A01::::HZ::", "::").setIgnoreEmptyTokens(false).setQuoteChar('"').getTokenList());`,
+   `assertArrayEquals(new String[]{"", "B02"},
+        new Parser("::B02", "::")
+            .setQuoteChar('"')
+            .setKeepEmpty(true)
+            .getTokenArray());`,
+   `final String item = "::B02";
+     final Parser fields = new Parser(item).setDelimiterString("::")
+         .setKeepEmpty(true);
+     fields.setQuoteChar('"');
+     assertEquals(List.of("", "B02"), fields.getList());`)
+ assert.deepEqual(rows.map(r=>r.names),[['case0'],['case1','case2']])
+})
+
+test('替换输入、可执行配置、未知设置、超长设置链和不同输入均不能作为列表证据',()=>{
+ const req='「::B02」应拆成「」「B02」'
+ const blocked=['.reset("::B02")','.setText("::B02")','.setInput("::B02")',
+   '.setOriginal(true)','.setKeepEmpty(call())','.setKeepEmpty(flag)',
+   '.setQuoteChar(quote())','.setDelimiterString("::" + suffix)',
+   '.setKeepEmpty(true).replace("x", "y").setKeepEmpty(true)',
+   '.setKeepEmpty(true)'.repeat(7)]
+ const calls=blocked.map(cfg=>'assertEquals(List.of("", "B02"), new Parser("::B02", "::")'+cfg+'.getTokenList());')
+ const rows=verify(req,...calls,
+   'assertEquals(List.of("", "B02"), new Parser("X", "::B02").setKeepEmpty(true).getTokenList());',
+   'assertEquals(List.of("", "B02"), new Parser("::B02", change()).setKeepEmpty(true).getTokenList());',
+   'assertEquals(List.of("", "B02"), new Parser("::B02").setKeepEmpty(true).getUnrelated());',
+   'Parser p = new Parser("::B02"); p.setInput(false); assertEquals(List.of("", "B02"), p.getTokenList());',
+   'Parser p = new Parser("::B02")\n .reset("X"); assertEquals(List.of("", "B02"), p.getTokenList());')
+ assert.equal(rows[0].state,'missing')
+ assert.deepEqual(rows[0].names,[])
+})
+
+test('解析器交由别名或未知函数使用时，不沿用传递前的输入',()=>{
+ const changes=[
+   'Parser other = p; other.reset("X");',
+   'replaceSource(p);',
+   'Parser next = p.reset("X");',
+   'p.setKeepEmpty(true);'.repeat(7)
+ ]
+ const rows=verify('「::B02」应拆成「」「B02」',...changes.map(change=>
+  'Parser p = new Parser("::B02"); '+change+' assertEquals(List.of("", "B02"), p.getTokenList());'))
+ assert.deepEqual(rows[0].names,[])
+})
