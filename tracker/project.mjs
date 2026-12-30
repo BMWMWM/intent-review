@@ -8,7 +8,7 @@ export const MiB = 1024 * 1024
 export const digest = data => createHash('sha256').update(data).digest('hex')
 const skip = /^(?:node_modules|vendor|dist|build|target|coverage|out|__pycache__|venv|cache|logs?|playwright-report|test-results|artifacts?|bower_components|DerivedData|Pods|tmp|temp)$/i
 const secret = /(?:password|passwd|credential|private[-_.]?key|api[-_.]?key|secret|token|keystore|id_rsa|id_ed25519|auth[-_.]?key|service[-_.]?account|口令|密码|密钥|凭据)|^(?:auth|key|keys|cookie|cookies|login-data|session|sessions|env)(?:\.|$)|\.(?:key|p12|pfx|crt|pem|cer|der|jks|kdbx)$/i
-const source = /(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|s[ac]ss|less|jsonc?|ya?ml|toml|ini|properties|gradle|java|kt[s]?|scala|pyi?|go|mod|sum|rs|swift|m|mm|[ch](?:pp|xx)?|cs|php|rb|sql|graphql|proto|sh|bash|zsh|ps1|lua|r|dart|exs?|clj|lock|md|mdx|txt)|^(?:Dockerfile|Makefile|Gemfile|pom\.xml|AndroidManifest\.xml))$/i
+const source = /(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|s[ac]ss|less|jsonc?|ya?ml|toml|ini|cfg|properties|gradle|groovy|lockfile|java|kt[s]?|scala|pyi?|go|mod|sum|rs|swift|m|mm|[ch](?:pp|xx)?|cs|php|rb|sql|graphql|proto|sh|bash|zsh|ps1|lua|r|dart|exs?|clj|lock|md|mdx|txt)|^(?:Dockerfile|Makefile|Gemfile|pom\.xml|AndroidManifest\.xml))$/i
 const deny = () => { throw new Error('文件不在授权范围，或路径包含链接、敏感文件、其他项目。') }
 const same = (a, b) => a.ino === b.ino && a.dev === b.dev
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs, stat.mode].join(':')
@@ -98,6 +98,15 @@ async function content(project, name, max, guard, metadata = false, cache, budge
     }
     return { bytes, stat: current }
   } finally { await handle.close() }
+}
+
+// Read only an already tracked file, with the same directory and link guards.
+export async function trackedBytes(project,name,hash,max=2 * MiB) {
+  const rel=relativeName(project,name)
+  if(!hash||rel!==name||!source.test(path.basename(name)))deny()
+  const {bytes}=await content(project,name,max,()=>{})
+  if(digest(bytes)!==hash)deny()
+  return bytes
 }
 
 export async function testEntry(project, target, guard = () => {}) {
