@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self';style-src 'self'; connect-src 'none'; img-src 'self'; form-action 'none'; object-src 'none'; base-uri 'none'">
+ <title>编程验收助手</title>
+ <link rel="stylesheet" href="style.css">
+ <link rel="stylesheet" href="../shared/shell.css">
+ <script type="module" src="app.js"></script>
+ <script type="module" src="../shared/shell.js"></script>
+</head>
+<body>
+ <header><div class="container bar">
+  <div class="brand"><span class="symbol" id="logo"></span>编程验收</div>
+  <nav aria-label="主导航">
+   <button data-tab="tasks">验收清单</button>
+   <button data-tab="reports">测试报告</button>
+   <button data-tab="events">开发记录<span id="count"></span></button>
+  </nav>
+  <div class="fill"></div><button id="privacy" data-act="privacy"></button><div id="desktopTools"></div>
+ </div></header>
+ <main class="container"><div id="head"></div><div id="notice" role="status"></div><section id="area"></section></main>
+ <dialog id="panel" aria-labelledby="panelTitle"></dialog>
+ <input type="file" id="file" accept=".xml,application/xml,text/xml" hidden>
+ <div id="toast" role="status" hidden></div>
+</body></html>

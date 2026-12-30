@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1=".05" y1=".03" x2=".91" y2=".98">
+      <stop stop-color="#52debc"/>
+      <stop offset=".52" stop-color="#0da488"/>
+      <stop offset="1" stop-color="#056657"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".3" y2="1">
+      <stop stop-color="#fff" stop-opacity=".35"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#053b36" stop-opacity=".35"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#e4fff7"/>
+    </linearGradient>
+  </defs>
+  <rect x="21" y="21" width="214" height="214" rx="51" fill="url(#tile)"/>
+  <rect x="22" y="22" width="212" height="212" rx="50" fill="none" stroke="url(#edge)" stroke-width="2"/>
+  <path d="M84 54h62l39 39v93q0 16-16 16H84q-16 0-16-16V70q0-16 16-16" fill="url(#paper)"/>
+  <path d="M146 54v25q0 14 14 14h25" fill="#94e6d1"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M94 91h28m-28 24h49" stroke="#49b6a0" stroke-width="11"/>
+    <path d="m99 154 19 19 39-41" stroke="#08755d" stroke-width="15"/>
+  </g>
+</svg>

@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
+import { projectRoot, relativeName, MiB } from './project.mjs'
+import { mask, send } from './bridge.mjs'
+import { hookSources } from './setup.mjs'
+
+const help = `本轮验收接入工具。需先打开相同项目并授权来源。
+  prompt --project .                                  从标准输入分享本轮要求
+  change --project . --path src/date.js               可重复指定文件
+  begin --project . --run 17 --report result.xml --bind '{"requirement":"日期","test":"日期测试","paths":["src/date.js"]}'
+  report --project . --run 17 --report result.xml     仅导入现有回执
+  hook --source claude|qwen|codex|cursor --project /项目绝对路径   仅供用户主动配置的项目事件
+可选 --session 和 --task 指明会话和任务。--bind 可重复。程序不会执行测试。`
+
+async function stdin(limit, deadline) {
+  const chunks = []
+  let size = 0
+  const timer = setTimeout(() => process.stdin.destroy(new Error('输入超时。')),deadline)
+  try {
+    for await (const chunk of process.stdin) {
+      if ((size += chunk.length) > limit) throw new Error('输入过长。')
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks).toString('utf8')
+  } finally { clearTimeout(timer) }
+}
+
+export function fromHook(project, source, data) {
+  if (!hookSources.includes(source) || !data || data.agent_id || data.subagent_id) return
+  const inProject = cwd => typeof cwd === 'string' && path.isAbsolute(cwd) &&
+    [project.root,project.original].includes(path.resolve(cwd))
+  if (source === 'cursor') {
+    const roots = data.workspace_roots
+    if (!Array.isArray(roots) || roots.length !== 1 || !inProject(roots[0]) ||
+        !data.conversation_id || !data.generation_id || (data.cwd && !inProject(data.cwd))) return
+    const event = {source,sessionId:data.conversation_id,taskId:data.generation_id}
+    if (data.hook_event_name === 'beforeSubmitPrompt') {
+      const text = mask(data.prompt)
+      if (text) return {...event,type:'prompt',text}
+    } else if (data.hook_event_name === 'stop') {
+      if (data.status === 'completed') return {...event,type:'stop',text:''}
+      if (['aborted','error'].includes(data.status)) return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}
+    }
+    return
+  }
+  if (!inProject(data.cwd) || !data.session_id || (source === 'codex' && !data.turn_id)) return
+  const event = {source, sessionId:data.session_id,taskId:source === 'codex' ? data.turn_id : data.prompt_id || data.turn_id || ''}
+  if (data.hook_event_name === 'UserPromptSubmit') {
+    if (data.source && source === 'qwen') return
+    const text = mask(source === 'qwen' ? data.submitted_prompt : data.prompt)
+    if (text) return {...event, type:'prompt',text}
+    return {...event,type:'error',text:'未收到可确认的本轮提交原文，请手动提供。'}
+  }
+  if (data.hook_event_name === 'Stop') return {...event, type:'stop', text:mask(data.last_assistant_message)}
+  if ((source !== 'codex' && data.hook_event_name === 'StopFailure') ||
+      (['claude','codex'].includes(source) && data.hook_event_name === 'Interrupt'))
+    return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}
+}
+
+export async function runCli(args) {
+  const [type,...rest] = args
+  if (!type || type === '--help' || type === 'help') { console.log(help); return 0 }
+  const hook = type === 'hook'
+  try {
+    const str = {type:'string'}
+    const {values:v} = parseArgs({args:rest,options:{
+      project:str,session:str,task:str,source:str,run:str,report:str,
+      path:{...str,multiple:true},bind:{...str,multiple:true}
+    }})
+    if (!v.project || (hook && !path.isAbsolute(v.project))) throw new Error()
+    const project = await projectRoot(v.project)
+    let event
+    // The client can still invoke its script after app-side revocation.
+    // Check the specific project and source before consuming prompt input.
+    if (hook || type === 'prompt') {
+      const source = hook ? v.source : 'manual'
+      if (hook && !hookSources.includes(source)) return 0
+      if (await send(project,{source,type:'available'}) !== 'ready') throw new Error()
+    }
+    if (hook) {
+      event = fromHook(project,v.source,JSON.parse(await stdin(MiB,1500)))
+      if (event) await send(project,event)
+      return 0
+    }
+    if (v.source || !['prompt','change','begin','report'].includes(type)) throw new Error()
+    event = {type,source:'manual',sessionId:v.session,taskId:v.task,runId:v.run}
+    if (type === 'prompt') event.text = mask(await stdin(32*1024,120000))
+    if (type === 'change') event.paths = v.path.map(name => relativeName(project,name))
+    if (type === 'begin' || type === 'report') {
+      if (!v.run) throw new Error()
+      event.reportPath = relativeName(project,v.report)
+      if (type === 'begin') event.bindings = (v.bind || []).map(value => JSON.parse(value))
+      else if (v.bind) throw new Error()
+    }
+    const result = await send(project,event)
+    const messages = {
+      ok:'本轮记录已接收。', begin:'已登记受测文件。请自行运行测试，然后提交回执。',
+      confirmed:'已接收回执，起止快照一致。请在验收助手中核对用例和实际结果。',
+      unknown:'已接收回执，受测版本尚未确认。', duplicate:'该次执行已接收，无需重复提交。'
+    }
+    if (!Object.hasOwn(messages,result)) throw new Error()
+    console.log(messages[result])
+    return 0
+  } catch {
+    if (hook) return 0
+    console.error('未能接收。请检查所选项目、来源授权、执行编号、文件范围与参数。用 --help 查看示例。')
+    return 1
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &&
+    !process.versions.electron) process.exitCode = await runCli(process.argv.slice(2))

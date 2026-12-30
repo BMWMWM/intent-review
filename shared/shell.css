@@ -1,0 +1,20 @@
+.ir-icon{flex-shrink:0;pointer-events:none;vertical-align:middle}
+#ir-btn{font-size:14px;color:var(--muted);background:transparent;padding:8px;display:inline-flex;align-items:center;gap:6px}
+#ir-btn:hover{color:var(--main);background:var(--pale)}
+#ir-modal{width:min(530px,92vw);max-height:90vh;overflow:auto;padding:24px;color:var(--ink);background:white;border:0;border-radius:16px}
+#ir-modal::backdrop{background:#13263e63}
+#ir-modal h2{font-size:19px;margin:0}
+#ir-modal .ir-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#ir-modal button{border:0;padding:9px 13px;color:var(--main);background:var(--pale);border-radius:8px;cursor:pointer;font-size:14px}
+#ir-modal #ir-close{background:none;color:var(--muted);padding:7px}
+#ir-modal .ir-primary{background:var(--main);color:white}
+#ir-modal p{font-size:13px;color:var(--muted);line-height:1.65;margin:8px 0 14px}
+#ir-modal label{font-size:14px;display:flex;align-items:center;gap:8px;font-weight:600;margin:12px 0}
+#ir-modal input{flex-shrink:0;width:16px;height:16px;padding:0;margin:0;accent-color:var(--main)}
+#ir-modal .ir-choice{position:relative;margin-top:6px}
+#ir-modal #ir-status{color:var(--main)}
+#ir-modal .select-arrow{width:16px;height:16px;position:absolute;top:50%;right:12px;transform:translateY(-50%);pointer-events:none;display:flex}
+#ir-modal .select-arrow svg{width:16px;height:16px}
+#ir-modal select{display:block;appearance:none;background:var(--wash,#f4f6f8);cursor:pointer;text-overflow:ellipsis;padding:10px 40px 10px 12px;width:100%;font-size:14px;white-space:nowrap;border:none;border-radius:8px}
+@media(max-width:680px){#ir-btn span{display:none}#ir-modal{padding:16px}}
+@media(forced-colors:active){#ir-modal select{appearance:auto}#ir-modal .select-arrow{display:none}}

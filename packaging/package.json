@@ -1,0 +1,12 @@
+{
+  "name": "intent-review-packaging",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "resedit": "3.1.1"
+  }
+}

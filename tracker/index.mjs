@@ -1,0 +1,231 @@
+import { randomUUID } from 'node:crypto'
+import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './project.mjs'
+import { listen, mask, sources as allowedSources } from './bridge.mjs'
+
+const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
+function id(value) {
+  if (value == null || value === '') return ''
+  if (typeof value !== 'string' || !/^[\p{L}\p{N}._:@+-]{1,128}$/u.test(value)) invalid()
+  return value
+}
+function unique(values, max) {
+  if (!Array.isArray(values) || values.length > max) invalid()
+  return [...new Set(values)]
+}
+
+function bindingsFor(project, state, raw) {
+  if (!Array.isArray(raw) || raw.length > 80) invalid()
+  return raw.map(binding => {
+    const { requirement, test } = binding
+    if (![requirement,test].every(field => typeof field === 'string' && field.trim() &&
+      field.length <= 1024 && mask(field) === field)) invalid()
+    const paths = unique(binding.paths,80).map(file => relativeName(project,file))
+    if (!paths.length || paths.some(file => !Object.hasOwn(state.files,file))) invalid()
+    return {requirement,test,paths}
+  })
+}
+
+export async function openTracker(root, onUpdate, options = {}) {
+  const {signal} = options
+  signal?.throwIfAborted()
+  const project = await projectRoot(root)
+  signal?.throwIfAborted()
+  const cache = new Map(), pending = new Map(), runs = new Map(), events = []
+  const interval = options.intervalMs === 0 ? 0 : Math.max(2000,Number(options.intervalMs) || 3000)
+  let reports = unique(options.reports ?? [],12)
+  let sources = new Set()
+  let stop, closed = false, timer, epoch = 0, lastDigest, base, bridgeWarning = false
+  let eventSize = 0, dropped = false, lastState
+  let queue = Promise.resolve()
+  const allowed = source => !closed && sources.has(source)
+  function serialize(work) {
+    const revision = epoch
+    const guard = () => { if (closed || revision !== epoch) invalid() }
+    const action = queue.then(() => { guard(); return work(guard) })
+    queue = action.catch(() => {})
+    return action
+  }
+
+  function append(event) {
+    const size = Buffer.byteLength(JSON.stringify(event))
+    events.push(event)
+    eventSize += size
+    while (events.length > 250 || eventSize > 16*MiB) {
+      const removed = events.shift()
+      eventSize -= Buffer.byteLength(JSON.stringify(removed))
+      dropped = true
+    }
+  }
+
+  async function collect(guard) {
+    const warnings = new Set()
+    const warn = message => warnings.add(message)
+    if (bridgeWarning) warn('此项目暂时不能接收本机事件，请检查是否在另一个窗口接收，仍可单独导入回执。')
+    if (dropped) warn('本轮事件较多，仅保留最近的部分记录。')
+    let state
+    try {
+      state = await scan(project,cache,base,guard,warn)
+      guard()
+      if (!base && state.complete) base = new Map(Object.entries(state.files))
+    } catch {
+      guard()
+      warn('工作目录已变化或无法读取，请重新选择项目。')
+      state = {root:project.root,worktree:project.worktree,git:false,branch:'',commit:'',snapshot:'',complete:false,files:{},changes:[]}
+    }
+    const selected = []
+    let total = 0
+    for (const file of reports) {
+      guard()
+      try {
+        const report = await reportFile(project,file,guard)
+        if ((total += Buffer.byteLength(report.xml)) > 8*MiB) { warn('已选回执总量超过 8 MB，部分回执未读取。'); break }
+        selected.push(report)
+      } catch { guard(); warn('部分回执未获授权、已移除或格式不支持。请检查项目内的普通 JUnit 文件，单份不超过 2 MB。') }
+    }
+    guard()
+    return {...state,reports:selected,warnings:[...warnings],events:events.slice(),checkedAt:new Date().toISOString()}
+  }
+
+  function publish(state, force) {
+    const key = digest(JSON.stringify([state.snapshot,state.complete,state.changes,state.warnings,
+      state.reports.map(r => [r.path,r.hash,r.mtimeMs]),state.events.map(e => e.id)]))
+    lastState = state
+    if (force || key !== lastDigest) {
+      lastDigest = key
+      onUpdate(state)
+    }
+    return state
+  }
+  function refresh(force = true) {
+    if (closed) return Promise.resolve(undefined)
+    const revision = epoch
+    return serialize(async guard => {
+      const state = await collect(guard)
+      guard()
+      return publish(state,force)
+    }).catch(err => { if (!closed && force && revision === epoch) throw err })
+  }
+
+  async function evidence(data,event,state,guard) {
+    if (event.source !== 'manual' || !event.runId) invalid()
+    const name = relativeName(project,data.reportPath)
+    if (!/\.xml$/i.test(name)) invalid()
+    const key = JSON.stringify([event.sessionId,event.taskId,event.runId])
+    let report
+    try {
+      report = await reportFile(project,name,guard)
+    } catch (err) {
+      if (data.type !== 'begin' || err.code !== 'ENOENT') throw err
+    }
+    guard()
+    if (data.type === 'begin') {
+      if (pending.size >= 64 || runs.has(key) || pending.has(key) || !state.complete) invalid()
+      const bindings = bindingsFor(project,state,data.bindings)
+      const paths = [...new Set(bindings.flatMap(b => b.paths))]
+      const files = Object.fromEntries(paths.map(file => [file,state.files[file]]))
+      pending.set(key,{name,bindings,paths,files,snapshot:state.snapshot,at:Date.now(),
+        hash:report?.hash,mtimeMs:report?.mtimeMs})
+      return 'begin'
+    }
+    if (!report) invalid()
+    if (runs.has(key)) {
+      const old = runs.get(key)
+      if (old !== report.hash) invalid()
+      return 'duplicate'
+    }
+    const start = pending.get(key)
+    if (start && start.name !== name) invalid()
+    const changed = report.hash !== start?.hash || report.mtimeMs !== start?.mtimeMs
+    const confirmed = Boolean(start && start.paths.length && state.complete &&
+      state.snapshot === start.snapshot && changed && report.mtimeMs >= start.at - 1 &&
+      report.mtimeMs <= Date.now() + 1 && start.paths.every(file => state.files[file] === start.files[file]))
+    Object.assign(event,{report,confirmedVersion:confirmed,complete:confirmed,snapshot:start?.snapshot || '',
+      startedAt:start ? new Date(start.at).toISOString() : '',
+      paths:start?.paths || [],files:start?.files || {},bindings:start?.bindings || []})
+    pending.delete(key)
+    runs.set(key,report.hash)
+    if (runs.size > 2000) runs.delete(runs.keys().next().value)
+    return confirmed ? 'confirmed' : 'unknown'
+  }
+
+  function receive(data) {
+    return serialize(async guard => {
+      const {type,source} = data
+      if (!allowed(source) || !['stop','prompt','error','begin','change','report'].includes(type)) invalid()
+      if (source !== 'manual' && !['prompt','stop','error'].includes(type)) invalid()
+      const state = await collect(guard)
+      guard()
+      const event = {
+        id:randomUUID(),type,source,sessionId:id(data.sessionId),taskId:id(data.taskId),runId:id(data.runId),
+        at:new Date().toISOString(),worktree:project.worktree,snapshot:state.snapshot,files:{},
+        text:mask(data.text),paths:[],bindings:[],confirmedVersion:false,complete:false
+      }
+      let result = 'ok'
+      if (type === 'begin' || type === 'report') {
+        result = await evidence(data,event,state,guard)
+        guard()
+        if (result === 'begin' || result === 'duplicate') return result
+      } else if (type === 'change') {
+        event.paths = unique(data.paths,80).map(file => relativeName(project,file))
+        if (!event.paths.length || event.paths.some(file => !Object.hasOwn(state.files,file))) invalid()
+        event.files = Object.fromEntries(event.paths.map(p => [p,state.files[p]]))
+      } else if (type === 'prompt' && !event.text) invalid()
+      append(event)
+      publish({...state,events:events.slice()},true)
+      return result
+    })
+  }
+
+  // Source changes invalidate a queued scan immediately. Listener creation is
+  // shared across consecutive toggles to avoid competing socket owners.
+  let opening
+  async function setSources(values) {
+    const next = new Set(unique(values,allowedSources.length))
+    for (const value of next) if (!allowedSources.includes(value)) invalid()
+    ++epoch
+    if (!next.has('manual')) pending.clear()
+    sources = next
+    bridgeWarning = false
+    if (!next.size && stop) { stop(); stop = undefined }
+    if (next.size && !closed && !stop) {
+      opening ??= listen(project,allowed,receive).then(shutdown => {
+        if (closed || !sources.size) shutdown()
+        else stop = shutdown
+      }).catch(() => { bridgeWarning = !!sources.size }).finally(() => { opening = undefined })
+      await opening
+    }
+    return refresh()
+  }
+
+  function setReports(values) {
+    reports = unique(values,12)
+    ++epoch
+    return refresh()
+  }
+  function close() {
+    if (closed) return
+    closed = true
+    signal?.removeEventListener('abort',close)
+    ++epoch
+    clearTimeout(timer)
+    stop?.()
+    cache.clear()
+    sources.clear()
+    pending.clear()
+    runs.clear()
+    events.length = 0
+    base = lastState = undefined
+  }
+  function schedule() {
+    if (!interval || closed) return
+    timer = setTimeout(async () => {
+      await refresh(false)
+      schedule()
+    },interval)
+    timer.unref()
+  }
+  signal?.addEventListener('abort',close,{once:true})
+  try { await setSources(options.sources || []); signal?.throwIfAborted(); schedule() }
+  catch (err) { close(); throw err }
+  return {close,refresh,setSources,setReports,get state() { return lastState }}
+}

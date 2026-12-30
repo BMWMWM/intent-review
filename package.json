@@ -1,0 +1,22 @@
+{
+ "name": "intent-review",
+ "version": "0.1.0",
+ "private": true,
+ "description": "独立本地的编程验收助手与改稿校对助手",
+ "type": "module",
+ "main": "desktop/main.cjs",
+ "scripts": {
+  "start": "electron . --product=code",
+  "code": "electron . --product=code",
+  "text": "electron . --product=text",
+  "test": "node --test",
+  "pack": "node packaging/build.mjs"
+ },
+ "engines": {
+  "node": ">=22.12"
+ },
+ "devDependencies": {
+  "electron": "45.8.3",
+  "lucide-static": "^1.97.0"
+ }
+}
