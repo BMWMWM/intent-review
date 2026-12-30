@@ -80,7 +80,7 @@ async function distribution(root,kind,file) {
   unavailable(kind)
 }
 
-async function discover(project,kind,selected) {
+async function discover(project,kind,selected,storedJava) {
   const {root}=project
   if(selected!==undefined&&(typeof selected!=='string'||!path.isAbsolute(selected)||/^[/\\]{2}/.test(selected)||/[\u0000-\u001f]/.test(selected)))unavailable(kind)
   if(kind==='pytest'){
@@ -97,7 +97,10 @@ async function discover(project,kind,selected) {
       return {file,stamps:[stamp],deps:[],label:'pytest · '+(python?.label||'Python 3')}
     }catch{unavailable(kind)}
   }
-  const java=await runtimeFor(root,'Check.java')
+  // Restoring a grant must not probe a potentially changed program by running it.
+  const java=storedJava??await runtimeFor(root,'Check.java')
+  if(storedJava&&(java.kind!=='java'||!/^java(?:\.exe)?$/i.test(path.basename(java.file))||
+    !path.isAbsolute(java.file)||inside(root,java.file)||!await runtimeUnchanged(java)))changed()
   if(!java||parseInt(java.label.slice(5),10)<17)unavailable(kind)
   for(const file of selected?[selected]:installers(kind)){
     try{
@@ -134,11 +137,12 @@ async function hiddenInputs(project,kind) {
   }
   return values
 }
-async function inspect(project,kind,guard) {
+const pythonTest=name=>/(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$/.test(name)
+async function inspect(project,kind,guard,preferred) {
   const state=await scan(project,new Map(),null,guard,()=>{})
   const files=Object.keys(state.files).sort()
   const entry=entryNames[kind].find(name=>state.files[name])||
-    (kind==='pytest'&&files.find(name=>/(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$/.test(name)))
+    (kind==='pytest'&&(preferred&&state.files[preferred]&&pythonTest(preferred)?preferred:files.find(pythonTest)))
   const guarded=Object.fromEntries(files.filter(name=>name===entry||configs[kind].test(name)).map(name=>[name,state.files[name]]))
   for(const name of entryNames[kind]){
     if(!state.files[name]&&await info(path.join(project.root,name)))changed()
@@ -186,12 +190,23 @@ async function publish(project,plan,prior,body,guard) {
   return report
 }
 
-export async function prepareFramework(root,kind,options={}) {
+export function prepareFramework(root,kind,options={}) {
+  return prepare(root,kind,options)
+}
+
+// Called only on an integrity-checked native grant. Still apply the normal
+// project, executable, distribution, report and configuration guards.
+export async function reopenFramework(root,{kind,runtimePath,java,entry}) {
+  if(!runtimePath||(kind!=='pytest'&&!java))changed()
+  return prepare(root,kind,{executable:runtimePath},java&&Object.freeze({...java}),entry)
+}
+
+async function prepare(root,kind,options,storedJava,preferred) {
   try{
     if(!Object.hasOwn(configs,kind)||typeof kind!=='string'||typeof root!=='string'||!path.isAbsolute(root)||
       /^[/\\]{2}/.test(root)||!options||Object.keys(options).some(k=>k!=='executable'))changed()
     const project=await projectRoot(root)
-    const {state,guarded,hidden,entry}=await inspect(project,kind,()=>{})
+    const {state,guarded,hidden,entry}=await inspect(project,kind,()=>{},preferred)
     if(!entry||!state.complete)fail('未找到可核对的构建文件或测试入口，请选择对应工程根目录。')
     const filename='验收助手-'+kind+'.xml'
     const reportPath=kind==='maven'?'target/'+filename:filename
@@ -204,7 +219,7 @@ export async function prepareFramework(root,kind,options={}) {
       if(legacy)warning='检测到旧版助手在工程根目录留下的报告。若许可检查报错，请将其移出工程或归档。原文件会保留。'
     }
     await previous(project,{worktree:project.worktree,kind,reportPath},()=>{})
-    const tool=await discover(project,kind,options.executable)
+    const tool=await discover(project,kind,options.executable,storedJava)
     const plan=Object.freeze({root:project.root,worktree:project.worktree,kind,entry,hash:guarded[entry],warning,
       reportPath,runtimeLabel:tool.label,runtimePath:tool.file,guarded:Object.freeze(guarded)})
     const testSources=kind==='pytest'?null:new Set(Object.keys(state.files).filter(jvmTestSource))
@@ -348,7 +363,7 @@ async function validate(plan,{project,tool,hidden,testSources},guard) {
   if(current.worktree!==plan.worktree||tool.java&&!await runtimeUnchanged(tool.java))changed()
   const stamps=await Promise.all([identity(plan.root,tool.file,true),...tool.deps.map(dep=>identity(plan.root,dep))])
   if(!isDeepStrictEqual(tool.stamps,stamps))changed()
-  const next=await inspect(project,plan.kind,guard)
+  const next=await inspect(project,plan.kind,guard,plan.entry)
   if(next.entry!==plan.entry||!isDeepStrictEqual(plan.guarded,next.guarded)||!isDeepStrictEqual(next.hidden,hidden))changed()
   if(testSources&&next.state.complete){
     for(const file of testSources){
@@ -361,6 +376,42 @@ async function validate(plan,{project,tool,hidden,testSources},guard) {
   return next.state
 }
 
+// Trust is attached to the opaque, live native grant. Do not serialize process
+// arguments, cache paths, source bytes or a runnable command.
+export async function frameworkEvidence(plan) {
+  const ctx=plans.get(plan)
+  const guard=()=>{if(!ctx||ctx.revoked)changed()}
+  guard()
+  const state=await validate(plan,ctx,guard)
+  guard()
+  if(!state.complete)changed()
+  const {tool,hidden}=ctx
+  const files=Object.keys(state.files).sort()
+  const config=files.filter(name=>configs[plan.kind].test(name)||
+    /(?:^|\/)(?:setup\.py|requirements[^/]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock)$|\.(?:sh|zsh|bash|ps1)$/i.test(name))
+  const test=plan.kind==='pytest'?pythonTest:jvmTestSource
+  return {
+    state,java:tool.java&&{kind:'java',file:tool.java.file,stamp:tool.java.stamp,label:tool.java.label},
+    home:tool.home,tools:[tool.file,...tool.deps],
+    signature:digest(JSON.stringify([state.worktree,plan.kind,plan.reportPath,tool.stamps,hidden,
+      config.map(name=>[name,state.files[name]])])),
+    tests:files.filter(test).map(name=>digest(name))
+  }
+}
+
+export function attachTrust(plan,onStart) {
+  const ctx=plans.get(plan)
+  if(!ctx||ctx.revoked||typeof onStart!=='function')changed()
+  ctx.onStart=onStart
+}
+
+const receiptProof=r=>digest(JSON.stringify([r.ok,r.exitCode,r.worktree,r.complete,r.confirmedVersion,
+  r.snapshot,r.startedAt,r.at,r.report?.path,r.report?.hash,r.report?.mtimeMs]))
+export function isLiveReceipt(plan,receipt) {
+  const ctx=plans.get(plan)
+  return !!ctx&&!ctx.revoked&&!!receipt&&ctx.latest?.get(receipt)===receiptProof(receipt)
+}
+
 export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
   const context=plans.get(plan)
   if(!context||context.revoked)changed()
@@ -368,8 +419,11 @@ export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
   if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>600000)fail('测试超时时间无效。')
   active.add(plan.worktree)
   try{
+    context.latest=null
     context.operation=runOnce(plan,context,signal,timeoutMs)
-    return await context.operation
+    const receipt=await context.operation
+    context.latest=new WeakMap([[receipt,receiptProof(receipt)]])
+    return receipt
   }catch(err){
     await revokeFramework(plan)
     throw err
@@ -398,6 +452,8 @@ async function runOnce(plan,context,signal,timeoutMs) {
     guard()
     const first=await validate(plan,context,guard)
     if(!first.complete)fail('运行前无法完整核对受测版本。')
+    if(context.onStart)await context.onStart()
+    guard()
     if(kind==='maven')await mavenTarget(project,true)
     const prior=await previous(project,plan,guard)
     guard()
