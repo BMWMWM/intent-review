@@ -1,0 +1,136 @@
+// A project grant belongs to the native process. A separate review is created
+// from each clean suite, so a repair allowance can never carry to another task.
+import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
+
+export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay}){
+ let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
+ const seen=new Set(),ignored=new Set(),turns=new Set()
+ const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
+ const clearTurns=()=>{for(const key of turns)limit(ignored,key);turns.clear()}
+ const alive=()=>!closed&&valid()
+ const tell=(phase,detail,extra={})=>{
+  if(!alive())return
+  const data={phase,detail,source,allowRepair,tree:checked.worktree,entry:checked.entry,
+   kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
+  last=data;emit(data)
+ }
+ const pending=new Set()
+ function hold(message){
+  if(!alive())return
+  ready=false;current=null
+  tell('attention',message)
+ }
+ function fail(){hold('未能安全核对当前版本，已停止自动处理。请检查工程测试与项目授权。')}
+ async function arm(receipt){
+  const id=++serial
+  current=null;ready=false
+  if(!alive())return
+  if(!receipt?.ok||!receipt.complete||!receipt.confirmedVersion||receipt.exitCode!==0){
+   const info=receipt?.error||'当前工程未全部通过。请先处理已有失败。'
+   tell('attention',info,{receipt:receipt?.confirmedVersion?receipt:undefined})
+   return
+  }
+  if(!receipt.cached){
+   const stored=await store.remember(checked,receipt)
+   if(stored!==true)return hold('基准未能保存，请核对本机权限和测试配置。')
+  }
+  if(!alive()||id!==serial)return
+  const {counts}=suiteOf(receipt)
+  const fresh=await refresh()
+  if(!alive()||id!==serial)return
+  if(!fresh?.complete||fresh.snapshot!==receipt.snapshot)return hold('工程在准备过程中发生变化，请重新核对基准。')
+  latest=receipt
+  let round
+  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,
+   valid:()=>alive()&&id===serial,refresh,
+   run:async snapshot=>{
+    if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')
+    if(!alive()||id!==serial)return null
+    return run(snapshot,controller)
+   },
+   notify:data=>{
+    if(!alive()||id!==serial||round!==current)return
+    onReview({...data,tree:checked.worktree,tag:round.tag,automatic:true})
+    if(round.active())return
+    clearTurns();current=null;ready=false
+    if(data.phase==='stopped')abort()
+    if(data.phase==='complete'||data.phase==='stopped'){
+     // Finish asynchronously after the end-hook response has been prepared.
+     const next=data.phase==='complete'?data.receipt:latest
+     reloading=Promise.resolve().then(()=>arm(next)).catch(fail).finally(()=>{reloading=null})
+    }else hold('本轮需要核对，自动修复已停止。处理问题后重新运行基准。')
+   }
+  })
+  if(!alive()||id!==serial){round.stop();return}
+  current=round;ready=true
+  tell('ready',`已核对 ${counts.total} 项基准，跳过 ${counts.skipped} 项。等待下一次开发任务。`,
+    {cached:!!receipt.cached,snapshot:receipt.snapshot,total:counts.total,skipped:counts.skipped})
+ }
+ async function begin(useExisting=true){
+  if(!alive()||reloading||current&&!current.dormant())return
+  serial++;current=null;ready=false
+  const token=serial
+  tell('preparing','正在核对工程、测试环境和上一次通过记录。')
+  reloading=(async()=>{
+   if(!await checkConnection())return hold('项目接入已变化，请重新确认设置。')
+   const state=await refresh()
+   if(!alive()||serial!==token)return
+   if(!state?.complete)return hold('无法获得完整工程快照，已暂停。')
+   const prior=useExisting?await store.baseline(checked,state):null
+   if(!alive()||serial!==token)return
+   if(prior)return arm(prior)
+   tell('building','正在运行工程测试建立基准。首次下载依赖可能需要几分钟。')
+   const result=await run(state.snapshot,controller)
+   if(!alive()||serial!==token)return
+   if(result?.confirmedVersion)tell('measured','已取得本轮工程报告。',{receipt:result})
+   return arm(result)
+  })().catch(fail).finally(()=>{reloading=null})
+  return reloading
+ }
+ async function feedback(event){
+  if(!alive()||event.source!==source||event.worktree!==checked.worktree||!event.sessionId)return null
+  const turn=event.taskId?JSON.stringify([event.sessionId,event.taskId]):event.sessionId
+  if(event.type==='error')limit(ignored,turn)
+  if(event.type==='stop'&&ignored.has(turn))return null
+  if(event.type==='prompt'&&event.taskId&&ignored.has(turn)&&!turns.has(turn))return null
+  if(event.type==='prompt'&&!turns.has(turn))limit(ignored,turn)
+  if(reloading&&!['building','measured'].includes(last?.phase))await reloading
+  if(!alive()||!ready||!current)return null
+  if(event.type==='session'&&source==='codex'){
+   if(!await checkConnection()||!alive())return null
+   return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:autoGuidance(allowRepair)}}
+  }
+  if(event.type==='stop'&&ignored.has(turn))return null
+  const active=current
+  const key=event.type==='stop'&&event.taskId&&JSON.stringify([event.sessionId,event.taskId,event.stopHookActive,event.text?.slice(-120)])
+  if(key&&(seen.has(key)||pending.has(key)))return null
+  if(key)pending.add(key)
+  try{
+   if(!await checkConnection()){
+    current=null;serial++;abort();hold('通知配置已更改，请核对后重新授权。')
+    return null
+   }
+   if(!alive()||active!==current)return null
+   const response=await active.feedback(event)
+   if(event.type==='prompt'&&response?.hookSpecificOutput&&active===current){
+    ignored.delete(turn);limit(turns,turn)
+   }else if(event.type==='prompt'&&/^【验收助手(?:反馈 |补测】)/.test(event.text)&&active===current&&!active.dormant()){
+    ignored.delete(turn);limit(turns,turn)
+   }else if(event.type==='stop'){
+    if(response?.decision==='block'&&current===active)limit(turns,turn)
+    else if(!active.active()||active.dormant())limit(ignored,turn)
+   }
+   if(key){
+    seen.add(key)
+    if(seen.size>150)seen.delete(seen.values().next().value)
+   }
+   return alive()?response:null
+  }finally{if(key)pending.delete(key)}
+ }
+ const controller={
+  begin,feedback,observe:state=>current?.observe(state),
+  status:()=>last,stopRound:()=>current?.stop(),busy:()=>!!reloading||!!(current&&!current.dormant()),
+  stop:()=>{closed=true;serial++;current?.stop();current=null;abort();ready=false}
+ }
+ return controller
+}

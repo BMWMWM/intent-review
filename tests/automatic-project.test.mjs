@@ -1,0 +1,439 @@
+// Only temporary Python source and synthetic, normalized JUnit receipts.
+// Run the real state machines and snapshot reader without launching clients.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,writeFile,appendFile,rm} from 'node:fs/promises'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {setTimeout as delay} from 'node:timers/promises'
+import {automaticProject} from '../desktop/automatic.mjs'
+import {autoGuidance,createReview} from '../desktop/collaboration.mjs'
+import {feedbackJSON} from '../tracker/bridge.mjs'
+import {projectRoot,scan} from '../tracker/project.mjs'
+
+const task='请补充配送费临界值测试，核对确有问题后修复。'
+const summary=name=>'新增了边界测试。\n验收用例 '+name+' 满五十元免配送费'
+const addCase=name=>'\ndef '+name+'():\n    assert shipping.fee(50) == 0\n'
+const base=['test_base'],first=[...base,'test_first'],both=[...first,'test_second']
+const failed=names=>({names,fail:names.at(-1)})
+const receipt=(state,{names=base,fail,skip,patch}={})=>{
+  const cases=names.map(n=>'<testcase classname="shipping" name="'+n+'">'+
+    (n===fail?'<failure/>':n===skip?'<skipped/>':'')+'</testcase>')
+  const xml='<testsuite tests="'+names.length+'" failures="'+(fail?1:0)+'" skipped="'+(skip?1:0)+'" errors="0">'+cases.join('')+'</testsuite>'
+  return {...state,report:{xml,path:'验收助手-pytest.xml'},complete:true,confirmedVersion:true,
+    ok:!fail,exitCode:fail?1:0,...patch}
+}
+const deferred=()=>{
+  let release
+  const promise=new Promise(resolve=>{release=resolve})
+  return {promise,release}
+}
+async function until(check){
+  const deadline=Date.now()+3000
+  while(!check()){
+    if(Date.now()>=deadline)throw Error('自动协作未到达预期状态。')
+    await delay(10)
+  }
+}
+async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true,steps=[],direct=false}={}){
+  const root=await mkdtemp(join(tmpdir(),'intent-auto-project-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const target=join(root,'shipping.py')
+  const file=name=>join(root,name+'.py')
+  const change=text=>writeFile(target,'def fee(n):\n    return '+text+'\n')
+  const add=name=>writeFile(file(name),'import shipping\n'+addCase(name))
+  await change('0 if n > 50 else 6')
+  await writeFile(file('test_base'),'import shipping\ndef test_base():\n    assert shipping.fee(80) == 0\n')
+  const project=await projectRoot(root)
+  const {worktree}=project
+  const refresh=()=>scan(project,new Map(),null,()=>{},()=>{})
+  const baseline=receipt(await refresh(),prior)
+  const checked={root,worktree,entry:'test_base.py',kind:'pytest',reportPath:'验收助手-pytest.xml',runtimeLabel:'pytest'}
+  const calls=[],updates=[],review=[],saved=[],aborts=[]
+  let connected=true,valid=true
+  const run=async revision=>{
+    const state=await refresh()
+    calls.push({revision,snapshot:state.snapshot})
+    const response=steps[calls.length-1]
+    return typeof response==='function'?response(state):receipt(state,response)
+  }
+  const options={checked,root,source:'codex',allowRepair,refresh,run,delay:40,
+    checkConnection:async()=>connected,valid:()=>valid,
+    store:{baseline:async()=>cached?{...baseline,cached:true}:null,
+      remember:async(_,data)=>{saved.push(data);return typeof storeResult==='function'?storeResult(data):storeResult}},
+    emit:data=>updates.push(data),onReview:data=>review.push(data),abort:()=>aborts.push(true)}
+  const mode=direct?await createReview({...options,automatic:true,baseline,notify:options.onReview}):automaticProject(options)
+  t.after(()=>mode.stop())
+  const event=(type,text='',options={})=>mode.feedback(Object.freeze({
+    source:'codex',sessionId:'same',worktree,type,text,taskId:'one',stopHookActive:false,...options
+  }))
+  const start=(data={})=>event('session','',{taskId:'',sessionSource:'startup',...data})
+  const prompt=(text=task,meta)=>event('prompt',text,meta)
+  const submit=(name='test_first',meta)=>event('stop',summary(name),meta)
+  const finish=meta=>event('stop','已按原规则修复业务实现。',{stopHookActive:true,...meta})
+  const ready=()=>until(()=>mode.status()?.phase==='ready'&&!mode.busy())
+  return {mode,project,add,change,file,refresh,calls,updates,review,saved,aborts,event,start,prompt,submit,finish,ready,
+    revoke:()=>{valid=false},disconnect:()=>{connected=false}}
+}
+
+test('会话启动只发固定说明，开发任务无需提交码，连续两轮独立修复并按成功结果建立新基准',async t=>{
+  const f=await fixture(t,{cached:false,steps:[{names:base},failed(first),{names:first},failed(both),{names:both}]})
+  await f.mode.begin()
+  assert.equal(f.calls.length,1)
+  assert.equal(f.mode.status().phase,'ready')
+  assert.equal(f.mode.status().total,1)
+  assert.equal(await f.start({source:'claude'}),null)
+  assert.equal(await f.start({worktree:'other'}),null)
+  const context=await f.start()
+  assert.deepEqual(context,{hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:autoGuidance(true)}})
+  assert.deepEqual(JSON.parse(feedbackJSON('session',context)),context)
+  assert.doesNotMatch(context.hookSpecificOutput.additionalContext,/【提交/)
+  assert.equal(f.mode.busy(),false)
+  for(const [i,name] of ['test_first','test_second'].entries()){
+    const meta={taskId:'task'+i,sessionId:'session'+i}
+    const response=await f.prompt(task,meta)
+    assert.deepEqual(JSON.parse(feedbackJSON('prompt',response)),response)
+    assert.equal(response.hookSpecificOutput.additionalContext,autoGuidance(true))
+    assert.equal(await f.prompt(task,meta),null)
+    await f.add(name)
+    assert.equal(await f.submit(name,{...meta,sessionId:'another'}),null)
+    assert.equal(await f.submit(name,{...meta,taskId:'unrelated'}),null)
+    assert.equal(await f.submit(name,{...meta,source:'claude'}),null)
+    assert.equal(await f.submit(name,{...meta,worktree:'other'}),null)
+    const replies=await Promise.all([f.submit(name,meta),f.submit(name,meta)])
+    assert.equal(replies.filter(Boolean).length,1)
+    const block=replies.find(Boolean)
+    assert.equal(block.decision,'block')
+    assert.deepEqual(JSON.parse(feedbackJSON('stop',block)),block)
+    assert.ok(block.reason.includes(name))
+    assert.doesNotMatch(block.reason,/【提交复验|满五十元免配送费/)
+    assert.equal(f.review.at(-1).phase,'repair')
+    assert.equal(await f.prompt(block.reason,meta),null)
+    assert.equal(await f.submit(name,meta),null)
+    await f.change(i===0?'0 if n >= 50 else 6':'6 if n < 50 else 0')
+    assert.equal(await f.finish({...meta,sessionId:'another'}),null)
+    assert.equal(f.calls.length,2+i*2)
+    assert.equal(await f.finish(meta),null)
+    await f.ready()
+    assert.equal(await f.finish(meta),null)
+    assert.equal(f.mode.status().total,2+i)
+    assert.equal(f.review.at(-1).phase,'complete')
+    assert.deepEqual(f.review.at(-1).changes,['shipping.py'])
+    assert.equal(f.calls.length,3+i*2)
+  }
+  const repairs=f.review.filter(v=>v.phase==='repair')
+  assert.equal(repairs.length,2)
+  assert.notEqual(repairs[0].tag,repairs[1].tag)
+  assert.ok(repairs.every(item=>item.automatic&&item.results[0].description==='满五十元免配送费'))
+  assert.ok(f.calls.every(call=>call.revision===call.snapshot))
+  assert.equal(f.saved.length,3)
+  assert.ok(f.saved.every(item=>item.ok&&item.confirmedVersion))
+})
+
+test('自动模式只读与普通问答不加任务，不因该轮末条回复描述新增测试而误受理',async t=>{
+  const f=await fixture(t,{direct:true,steps:[{names:first}]})
+  await f.add('test_first')
+  for(const [i,text] of ['你好','如何修复这个问题？','请解释一下验收过程','请只读检查，不修改文件。','暂时不要运行测试。','只看实现，不要改文件。'].entries()){
+    const meta={taskId:'q'+i}
+    assert.equal(await f.prompt(text,meta),null)
+    assert.equal(await f.submit('test_first',meta),null)
+    assert.equal(f.mode.dormant(),true)
+  }
+  assert.equal(f.calls.length,0)
+  assert.equal(f.review.length,0)
+  assert.ok(await f.prompt())
+  await f.submit()
+  assert.equal(f.review.at(-1).phase,'complete')
+})
+
+test('缺少原文时必须同时看到补测总结和实际测试变更，单独收到状态和旧回执不运行',async t=>{
+  const f=await fixture(t,{steps:[{names:first}]})
+  await f.mode.begin()
+  assert.equal(f.mode.status().cached,true)
+  assert.equal(await f.submit(),null)
+  assert.equal(f.calls.length,0)
+  await f.add('test_first')
+  for(const [i,text] of ['','任务已完成','本次只读检查了测试','没有新增用例。','已查看现有测试。','已解释测试思路，还没有写测试。'].entries()){
+    assert.equal(await f.event('stop',text,{taskId:'missing'+i}),null)
+    assert.equal(f.calls.length,0,text)
+  }
+  assert.equal(f.calls.length,0)
+  assert.equal(await f.submit('test_first',{taskId:'two'}),null)
+  await f.ready()
+  assert.equal(f.calls.length,1)
+  assert.equal(f.mode.status().total,2)
+})
+
+test('没有改动时不运行，不要求修复，并能继续接收后续任务',async t=>{
+  const f=await fixture(t)
+  await f.mode.begin()
+  await f.prompt()
+  assert.equal(await f.event('stop','暂时没有可靠依据。'),null)
+  await f.ready()
+  assert.equal(f.review.at(-1).phase,'stopped')
+  assert.equal(f.calls.length,0)
+  assert.equal(f.mode.status().total,1)
+  assert.ok(await f.prompt(task,{taskId:'two'}))
+})
+
+test('只改实现时提醒补测一次，续跑中加入失败断言后才请求修复',async t=>{
+  const f=await fixture(t,{steps:[failed(first),{names:first}]})
+  await f.mode.begin()
+  await f.prompt()
+  await f.change('6 if n <= 50 else 0')
+  const nudge=await f.event('stop','已调整业务实现。')
+  assert.equal(nudge.decision,'block')
+  assert.deepEqual(JSON.parse(feedbackJSON('stop',nudge)),nudge)
+  assert.equal(await f.prompt(nudge.reason),null)
+  assert.equal(f.calls.length,0)
+  await f.add('test_first')
+  const block=await f.submit('test_first',{stopHookActive:true})
+  assert.equal(block.decision,'block')
+  assert.equal(f.review.filter(item=>item.phase==='repair').length,1)
+  await f.change('6 if n < 50 else 0')
+  assert.equal(await f.finish(),null)
+  await f.ready()
+  assert.equal(f.calls.length,2)
+})
+
+test('基准失败、过期、缺损或无法保存时不提供启动指引，也不能复用作新一轮基准',async t=>{
+  for(const options of [
+    {prior:failed(base)},
+    {prior:{patch:{confirmedVersion:false}}},
+    {prior:{patch:{snapshot:'old'}}},
+    {prior:{patch:{worktree:'other'}}},
+    {prior:{patch:{report:null}}},
+    {cached:false,steps:[failed(base)]},
+    {cached:false,storeResult:false}
+  ]){
+    const f=await fixture(t,options)
+    await f.mode.begin()
+    assert.equal(f.mode.status().phase,'attention')
+    assert.equal(await f.start(),null)
+    assert.equal(await f.prompt(),null)
+    await f.add('test_first')
+    assert.equal(await f.submit(),null)
+    assert.equal(f.review.length,0)
+    assert.equal(f.calls.length,options.cached===false?1:0)
+    assert.ok(f.saved.every(item=>item.ok&&item.confirmedVersion))
+  }
+})
+
+test('修复仍失败时暂停，不能继续要求修复或把失败记录保存为下一轮基准',async t=>{
+  const f=await fixture(t,{steps:[failed(first),failed(first)]})
+  await f.mode.begin()
+  await f.prompt()
+  await f.add('test_first')
+  assert.equal((await f.submit()).decision,'block')
+  await f.change('0 if n > 49 else 6')
+  assert.equal(await f.finish(),null)
+  assert.equal(f.mode.status().phase,'attention')
+  assert.equal(f.review.filter(item=>item.phase==='repair').length,1)
+  assert.equal(await f.prompt(task,{taskId:'next'}),null)
+  assert.equal(await f.start(),null)
+  assert.equal(f.saved.length,0)
+  assert.equal(f.calls.length,2)
+})
+
+test('仅补测模式不回传失败请求，关闭、停用来源和撤销项目授权后不接收事件',async t=>{
+  const f=await fixture(t,{steps:[failed(first)],allowRepair:false})
+  await f.mode.begin()
+  assert.equal((await f.start()).hookSpecificOutput.additionalContext,autoGuidance(false))
+  await f.prompt()
+  await f.add('test_first')
+  assert.equal(await f.submit(),null)
+  assert.equal(f.review.at(-1).repairRequested,false)
+  assert.equal(f.mode.status().phase,'attention')
+  for(const invalidate of [x=>x.mode.stop(),x=>x.revoke(),x=>x.disconnect()]){
+    const x=await fixture(t)
+    await x.mode.begin()
+    await x.prompt()
+    await x.add('test_first')
+    invalidate(x)
+    assert.equal(await x.submit(),null)
+    assert.equal(await x.start(),null)
+    assert.equal(x.calls.length,0)
+    assert.equal(x.saved.length,0)
+  }
+})
+
+test('用户中断或撤销本轮后迟到事件不能凭无原文入口重新开测',async t=>{
+  for(const cancel of [f=>f.event('error','用户中断'),f=>f.mode.stopRound(),f=>f.prompt('请停止，不要继续修改。')]){
+    const f=await fixture(t,{steps:[failed(first)]})
+    await f.mode.begin()
+    await f.prompt()
+    await cancel(f)
+    await f.ready()
+    assert.equal(f.review.at(-1).phase,'stopped')
+    assert.ok(f.aborts.length)
+    await f.add('test_first')
+    assert.equal(await f.submit(),null)
+    assert.equal(f.calls.length,0)
+  }
+})
+
+test('原会话修复期间篡改或删减测试时停止，不运行被修改的测试也不更新基准',async t=>{
+  for(const edit of [f=>appendFile(f.file('test_first'),'# 已修改测试\n'),
+    f=>rm(f.file('test_first')),f=>writeFile(f.file('test_base'),'def test_base(): pass\n')]){
+    const f=await fixture(t,{steps:[failed(first),{names:first}]})
+    await f.mode.begin()
+    await f.prompt()
+    await f.add('test_first')
+    assert.equal((await f.submit()).decision,'block')
+    await f.change('6 if n < 50 else 0')
+    await edit(f)
+    assert.equal(await f.finish(),null)
+    assert.equal(f.review.at(-1).phase,'review')
+    assert.equal(f.mode.status().phase,'attention')
+    assert.equal(f.calls.length,1)
+    assert.equal(f.saved.length,0)
+  }
+})
+
+test('修复后没有结束回调，仅在文件稳定且项目完整时复验一次，迟到回调不能重复执行',async t=>{
+  const f=await fixture(t,{steps:[failed(first),{names:first}]})
+  await f.mode.begin()
+  await f.prompt()
+  await f.add('test_first')
+  assert.equal((await f.submit()).decision,'block')
+  await f.change('0 if n >= 50 else 6')
+  const fixed=await f.refresh()
+  f.mode.observe({...fixed,complete:false})
+  await delay(60)
+  assert.equal(f.calls.length,1)
+  f.mode.observe(fixed)
+  f.mode.observe(fixed)
+  await until(()=>f.review.at(-1).phase==='complete')
+  await f.ready()
+  assert.equal(await f.finish(),null)
+  assert.equal(f.calls.length,2)
+  assert.equal(f.saved.length,1)
+})
+
+test('运行中收到中断或授权撤销，迟到失败结果不回传且不覆盖成功基准',async t=>{
+  for(const cancel of [f=>f.event('error','中断'),f=>f.mode.stop(),f=>f.revoke()]){
+    const started=deferred(),end=deferred()
+    const f=await fixture(t,{steps:[async state=>{
+      started.release()
+      await end.promise
+      return receipt(state,failed(first))
+    }]})
+    await f.mode.begin()
+    await f.prompt()
+    await f.add('test_first')
+    const pending=f.submit()
+    await started.promise
+    await cancel(f)
+    end.release()
+    assert.equal(await pending,null)
+    assert.ok(!f.review.some(u=>u.phase==='repair'||u.phase==='complete'))
+    assert.equal(f.saved.length,0)
+  }
+})
+
+test('上一轮结果正在保存时下一轮用户直接请求仍能取得指引，不能丢失只读约束',async t=>{
+  for(const readOnly of [false,true]){
+    const entered=deferred(),end=deferred()
+    const f=await fixture(t,{steps:[{names:first}],storeResult:async()=>{
+      entered.release()
+      await end.promise
+      return true
+    }})
+    await f.mode.begin()
+    await f.prompt()
+    await f.add('test_first')
+    await f.submit()
+    await entered.promise
+    const next={taskId:'next'}
+    const pending=f.prompt(readOnly?'仅检查现状，不要修改任何文件。':task,next)
+    end.release()
+    const response=await pending
+    if(!readOnly){
+      assert.equal(response?.hookSpecificOutput?.hookEventName,'UserPromptSubmit')
+    }else{
+      assert.equal(response,null)
+      await f.add('test_second')
+      assert.equal(await f.submit('test_second',next),null)
+      assert.equal(f.calls.length,1)
+    }
+  }
+})
+
+test('已完结的同一轮 prompt 与 stop 整体重投不能抢占下一轮',async t=>{
+  const f=await fixture(t,{steps:[{names:first},{names:both}]})
+  await f.mode.begin()
+  await f.prompt()
+  await f.add('test_first')
+  await f.submit()
+  await f.ready()
+  assert.equal(await f.prompt(),null)
+  assert.equal(await f.submit(),null)
+  assert.equal(f.mode.busy(),false)
+  const second={taskId:'next',sessionId:'other'}
+  assert.ok(await f.prompt(task,second))
+  await f.add('test_second')
+  await f.submit('test_second',second)
+  await f.ready()
+  assert.equal(f.calls.length,2)
+  assert.equal(f.mode.status().total,3)
+})
+
+test('初次工程测试尚未完成时不接收补测，期间只读任务的迟到通知不能启动自动处理',async t=>{
+  const entered=deferred(),end=deferred()
+  const f=await fixture(t,{cached:false,steps:[async state=>{
+    entered.release()
+    await end.promise
+    return receipt(state)
+  }]})
+  const preparing=f.mode.begin()
+  await entered.promise
+  assert.equal(await f.start(),null)
+  assert.equal(await f.prompt('仅查看源码，不要修改文件。'),null)
+  end.release()
+  await preparing
+  await f.ready()
+  await f.add('test_first')
+  assert.equal(await f.submit(),null)
+  assert.equal(f.calls.length,1)
+})
+
+test('不复用旧失败基准，明确重新检测成功后才恢复下一轮',async t=>{
+  const f=await fixture(t,{prior:failed(base),steps:[{names:base},{names:first}]})
+  await f.mode.begin()
+  assert.equal(f.mode.status().phase,'attention')
+  assert.equal(await f.start(),null)
+  assert.equal(f.calls.length,0)
+  await f.mode.begin(false)
+  await f.ready()
+  assert.equal(f.mode.status().cached,false)
+  assert.equal(f.calls.length,1)
+  assert.ok(await f.prompt(task,{taskId:'retry'}))
+  await f.add('test_first')
+  assert.equal(await f.submit('test_first',{taskId:'retry'}),null)
+  await f.ready()
+  assert.equal(f.saved.length,2)
+  assert.equal(f.mode.status().total,2)
+})
+
+test('没有原文时若只更新了业务实现，补测说明既不启动执行也不触发追问',async t=>{
+  const f=await fixture(t)
+  await f.mode.begin()
+  await f.change('0 if n >= 50 else 6')
+  assert.equal(await f.submit(),null)
+  assert.equal(f.calls.length,0)
+  assert.equal(f.review.length,0)
+  assert.equal(f.mode.busy(),false)
+})
+
+test('补测总结明确但原有用例被跳过或丢失，必须转人工，不自动请求修复',async t=>{
+  for(const result of [failed(['test_first']),failed(['test_other','test_first']),{...failed(first),skip:'test_base'}]){
+    const f=await fixture(t,{steps:[result]})
+    await f.mode.begin()
+    await f.add('test_first')
+    assert.equal(await f.submit(),null)
+    assert.equal(f.calls.length,1)
+    assert.equal(f.review.at(-1).phase,'review')
+    assert.equal(f.review.at(-1).repairRequested,false)
+    assert.equal(f.mode.status().phase,'attention')
+  }
+})

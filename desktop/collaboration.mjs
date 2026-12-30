@@ -107,8 +107,23 @@ async function checkAdditions(project,base,now,lines){
  return tests
 }
 const progress=(n)=>`共 ${n.total} 项，${n.total-n.skipped-n.errors-n.failed} 项通过，${n.failed} 项失败，${n.errors} 项错误，${n.skipped} 项跳过`
+// No per-task marker is needed in persistent mode. Only submit an eligible
+// user turn, or a completion that describes test changes we can verify on disk.
+export function autoGuidance(repair){
+ return '该项目已启用本机自动验收。仅对用户明确要求开发或验收的任务生效，用户的只读、禁止修改或禁止测试等限制始终优先。普通问答、解释、评审和文档工作不改文件。\n'+
+  '按原需求核对业务规则和已有测试，优先在独立的新测试文件中补充遗漏场景。保留项目许可头和已有测试，使用唯一的简短英文方法名。没有可靠预期请说明并停止。不得从当前输出倒推断言。\n'+
+  '除非用户另有要求，测试由本机验收助手执行。补测后先报告新增的测试，不提前修改测试揭示的业务缺陷。每条新增测试用一行“验收用例 方法名 中文业务预期”描述，助手会在本轮结束时接收。无需提交标记，不提交或发布代码。'+
+  (repair?'如果随后收到验收助手的失败反馈且符合用户范围，允许对业务实现做一次最小修复并说明，不得修改测试。':'仅补测，不根据助手反馈改动业务实现。')
+}
+function changesReported(text){
+ if(/^(?:验收用例 [a-zA-Z_]+\w* )/m.test(text))return true
+ return text.split(/[，。！？；\n]/).some(part=>
+   !/(?:没有|未|没|无需|无须|不(?:会|需|允许)|无法|只读|建议|计划|需要|可以|将会|准备|尚待|待补)/.test(part)&&
+   /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
+}
+const nonAction=text=>!text||refusal.test(text)||/取消|停止|暂停|不要继续|^(?:你好|谢谢|好的?|收到|继续吗)[！。\s]*$|(?:如何|可以吗|能否|为什么|是什么|怎么做|怎么用|是否支持|是否需要|解释一下|什么区别|只想了解)|[？?]\s*$/i.test(text)
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -117,14 +132,23 @@ export async function createReview({baseline,root,source,allowRepair,run,notify,
  const tag=randomBytes(5).toString('hex').toUpperCase()
  const marker=`【提交验收 ${tag}】`
  const recheck=`【提交复验 ${tag}】`
- const guidance=`本次已开启项目验收助手。仅在用户本轮要求开发或验收且允许写文件和测试时适用。尊重用户范围和只读限制，不扩展权限。
+ const guidance=automatic?autoGuidance(allowRepair):`本次已开启项目验收助手。仅在用户本轮要求开发或验收且允许写文件和测试时适用。尊重用户范围和只读限制，不扩展权限。
 请根据需求阅读相关业务源码、文档与测试，找出漏测的边界或组合。依据独立业务预期补写可执行的项目测试，使用唯一的简短英文方法名。优先新建独立测试文件并沿用项目许可头，或只在 Java 测试类末尾、Python 测试文件末尾追加方法。只新增测试，不删除或改写已有断言、配置或样本。不把实现当前输出直接当预期。没有可靠预期就说明缺口并停止。
 完成补测后不要自行执行测试，不要预先修复测试暴露的缺陷。在回复里简述业务依据。每项新增测试请单列一行，格式为“验收用例 方法名 中文业务预期”。最后单独写下面这一行以提交本机验收。${allowRepair?'若验收助手反馈新增用例失败，按反馈仅修复一次业务实现，不改测试。':'仅反馈结果，不自行修复。'}
 ${marker}`
- let descriptions=new Map()
+ const ignored=new Set()
+ const key=e=>e.sessionId+'|'+(e.taskId||'')
+ let descriptions=new Map(),nudge=false
+ const lastLine=e=>e.text.trim().split(/\r?\n/).at(-1)?.trim()
+ function startDeadline(){
+  if(expires)return
+  expires=setTimeout(()=>stop('本轮协作已超时。请核对当前进度。'),deadline)
+  expires.unref?.()
+ }
  let phase='armed',session='',task='',first=null,added=[],timer=null,expires,seenRevision='',repairRequested=false
  const active=()=>!['complete','review','stopped'].includes(phase)&&valid()
  function inform(next,detail,extra={}){
+  if(automatic&&phase==='armed')startDeadline()
   phase=next
   if(!active()){clearTimeout(expires);clearTimeout(timer)}
   notify({phase,detail,source,repairRequested,...extra})
@@ -144,6 +168,15 @@ ${marker}`
  async function submit(e){
   inform('testing','已收到补测提交，正在核对已有测试并执行完整工程。')
   const state=await snapshot()
+  const delta=diff(baseline.files,state.files)
+  if(automatic&&!delta.some(testSource)){
+   if(!nudge&&!e.stopHookActive&&delta.some(implementation)&&delta.every(n=>implementation(n)&&state.files[n])){
+    nudge=true
+    inform('writing','已检测到业务代码变化，已请原会话补充遗漏测试。')
+    return {decision:'block',reason:'【验收助手补测】本轮发现业务实现变化，尚未收到新增测试。仅在用户本轮允许开发和测试时，请按原需求补写有独立依据的回归测试，保留原有测试和配置。不要修改业务实现，不提交、不发布。若用户只要求解答、仅评审或禁止写入，或无法确认预期，就直接说明并停止。新增测试后简述验收用例和业务依据，助手会自动执行工程测试。'}
+   }
+   return inform('stopped','本轮未收到新增测试，未请求修复。')
+  }
   const tests=await checkAdditions(project,baseline,state,prior)
   guard()
   const outcome=await run(state.snapshot)
@@ -158,12 +191,11 @@ ${marker}`
   const failures=added.filter(c=>c.status==='failure')
   const shown={...brief,tests,results,receipt:outcome}
   if(!failures.length)return inform('complete','新增用例全部通过，无需修改业务代码。',shown)
-  if(!allowRepair||e.stopHookActive)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
+  if(!allowRepair||e.stopHookActive&&!nudge)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
   const names=failures.slice(0,6).map(c=>c.name).join('、')
   const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。
 请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。仅在原因明确且用户已允许时，对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
-修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。
-${recheck}`
+${automatic?'修复完成后简述改动即可，助手会自动复验。':'修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。\n'+recheck}`
   const response={decision:'block',reason}
   if(feedbackJSON('stop',response)==='{}')return inform('review','失败摘要不适合自动反馈，已停止。',shown)
   repairRequested=true
@@ -204,37 +236,65 @@ ${recheck}`
  }
  async function feedback(e){
   if(!active()||!owns(e))return null
+  if(automatic&&e.type==='session')return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:guidance}}
   if(e.type==='prompt'&&e.text.includes(guidance)){
    e={...e,text:e.text.replace(guidance,'').trim()}
    if(!e.text)return null
   }
   if(e.type==='error'){if(session&&(!e.taskId||e.taskId===task||phase==='repair'))stop('开发工具已中断，协作停止。');return null}
   if(e.type==='prompt'){
-   if(e.text.startsWith('【验收助手反馈 '))return null
+   if(e.text.startsWith('【验收助手反馈 ')||e.text.startsWith('【验收助手补测】'))return null
+   if(automatic&&phase==='armed'&&(nonAction(e.text)||!requested(e.text))){
+    ignored.add(key(e))
+    if(ignored.size>100)ignored.delete(ignored.values().next().value)
+    return null
+   }
    if(phase!=='armed'){
     if(refusal.test(e.text)||/停止|取消|不要继续/.test(e.text))stop('收到限制或取消指令，已停止协作。')
     return null
    }
    if(refusal.test(e.text)||/^(?:停止|取消|不要继续)/.test(e.text)){stop('收到限制或取消指令，已停止协作。');return null}
    if(!requested(e.text))return null
+   ignored.delete(key(e))
    session=e.sessionId;task=e.taskId
    inform('writing','已向当前会话提供本轮补测规则，等待开发工具提交。')
    return {hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:guidance}}
   }
   if(e.type!=='stop')return null
-  const line=e.text.trim().split(/\r?\n/).at(-1)?.trim()
+  const line=lastLine(e)
+  if(automatic&&ignored.has(key(e)))return null
   try{
    if(phase==='repair'){
+    if(automatic){
+     if(e.stopHookActive||e.taskId!==task||line===recheck){
+      const state=await snapshot()
+      if(phase!=='repair')return null
+      if(first.snapshot!==state.snapshot)await verify()
+      else inform('review','本轮未改动业务实现，请人工核对。')
+     }
+     return null
+    }
     if(line===recheck)await verify()
     else if(e.stopHookActive&&line!==marker&&first.snapshot===(await snapshot()).snapshot&&phase==='repair')inform('review','本轮未改动业务实现，未自动重试。')
     return null
+   }
+   if(automatic){
+    if(!['armed','writing'].includes(phase)||e.stopHookActive&&!nudge||nudge&&!e.stopHookActive&&task===e.taskId)return null
+    if(phase==='armed'){
+     // Some desktop clients deliver a Stop without a user prompt. A bare
+     // status cannot request work. Require new tests AND a matching summary.
+     if(!changesReported(e.text))return null
+     const state=await snapshot()
+     if(phase!=='armed'||!diff(baseline.files,state.files).some(testSource))return null
+    }else if(!nudge&&task&&e.taskId&&task!==e.taskId)return null
+    session=e.sessionId;task=e.taskId
+    return await submit(e)||null
    }
    if(!['armed','writing'].includes(phase)||line!==marker||(task&&e.taskId&&e.taskId!==task)||e.stopHookActive)return null
    session=e.sessionId;task=e.taskId
    return await submit(e)||null
   }catch(error){fault(error);return null}
  }
- expires=setTimeout(()=>stop('本轮协作已超时。请核对当前进度。'),deadline)
- expires.unref?.()
- return {feedback,observe,stop,active,guidance,marker,tag}
+ if(!automatic)startDeadline()
+ return {feedback,observe,stop,active,guidance,marker,tag,dormant:()=>phase==='armed'}
 }
