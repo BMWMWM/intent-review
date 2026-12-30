@@ -9,7 +9,7 @@ const simple=/^[a-zA-Z_]\w{0,95}(?:\(\))?$/
 
 // Keep offsets in the original string. The lexical scan is for declaration
 // boundaries only. The assertion analyser needs the original literal values.
-function skeleton(src,python){
+function skeleton(src,python,onComment){
  if(!python&&(/\\u+[0-9a-fA-F]{4}/.test(src)||src.includes('"""')))return
  let start=0,out=''
  for(let i=0;i<src.length;){
@@ -36,6 +36,7 @@ function skeleton(src,python){
    if(python&&ch==='\\')return
    i++;continue
   }
+  if(!literal)onComment?.(i,end)
   out+=src.slice(start,i)+(literal?'~':' ')+src.slice(i+1,end).replace(/[^\n]/g,' ')
   i=start=end
  }
@@ -97,15 +98,10 @@ function fixtureFields(code,fields){
  return out.join('\n')
 }
 
-function java(file,src,code,accept,withFields){
- const type=file.split('/').at(-1).slice(0,-5)
- const pkg=code.match(/^\s*package\s+([\w.]+)\s*;/)?.[1]
- if(!pkg&&/\bpackage\b/.test(code))return
- const group=pkg?pkg+'.'+type:type
- if(!('/'+file).endsWith('/'+group.replaceAll('.','/')+'.java'))return
+function javaLayout(code,type,withFields){
  let depth=0,pos=0,inClass=false,pending
  const found=[],fields=[]
- let matched=0,safe=true
+ let matched=0,safe=true,classes=0
  for(const {0:s,index:i} of code.matchAll(/[{};]/g)){
   if(s===';'){
    if(withFields&&depth===1&&inClass){
@@ -118,6 +114,7 @@ function java(file,src,code,accept,withFields){
    if(depth<2)pos=i+1
   }else if(s==='{'){
    if(depth===0){
+    classes++
     const header=code.slice(pos,i).trim()
     inClass=header.match(/^(?:(?:public|final)\s+){0,2}class\s+([\w$]+)(?:\s+extends\s+[\w.]+)?$/)?.[1]===type
     if(inClass){
@@ -141,8 +138,131 @@ function java(file,src,code,accept,withFields){
   }
  }
  if(depth!==0)return
- const declarations=withFields&&matched===1&&safe?fixtureFields(code,fields):''
+ return {found,plain:classes===1&&matched===1&&safe,declarations:withFields&&matched===1&&safe?fixtureFields(code,fields):''}
+}
+
+function java(file,src,code,accept,withFields){
+ const type=file.split('/').at(-1).slice(0,-5)
+ const pkg=code.match(/^\s*package\s+([\w.]+)\s*;/)?.[1]
+ if(!pkg&&/\bpackage\b/.test(code))return
+ const group=pkg?pkg+'.'+type:type
+ if(!('/'+file).endsWith('/'+group.replaceAll('.','/')+'.java'))return
+ const layout=javaLayout(code,type,withFields)
+ if(!layout)return
+ const {found,declarations}=layout
  for(const m of found)accept(m.name,m.start,m.end,expected=>expected===group,declarations)
+}
+
+// Compare all original bytes outside independently parsed additions. Only the
+// whitespace immediately around each inserted method may grow. Comparing the
+// lexical view as well detects a split line comment that exposes old text.
+function outsideUnchanged(old,src,added){
+ let from=0,at=0
+ for(let i=0;i<added.length;i++){
+  let left=added[i].start,right=added[i].end
+  while(left>from&&/[ \t\r\n]/.test(src[left-1]))left--
+  const unchanged=src.slice(from,left)
+  if(!old.startsWith(unchanged,at))return false
+  at+=unchanged.length
+  let whitespace=src.slice(left,added[i].start)
+  for(;;){
+   const start=right
+   while(right<src.length&&/[ \t\r\n]/.test(src[right]))right++
+   whitespace+=src.slice(start,right)
+   if(added[i+1]?.start!==right)break
+   right=added[++i].end
+  }
+  // Insertion can split but must never replace the original indentation.
+  let n=0
+  while(at<old.length&&/[ \t\r\n]/.test(old[at])){
+   n=whitespace.indexOf(old[at++],n)
+   if(n<0)return false
+   n++
+  }
+  from=right
+ }
+ return old.slice(at)===src.slice(from)
+}
+
+// In the masked body of an independent test, allow @Override and return
+// only inside a local anonymous implementation. An annotation on the outer
+// test, a nested test or an early return still cannot count as a new case.
+const anonymous=/(?:^|[=,(])\s*new\s+[\w$.]+(?:\s*<[^;{}()]*>)?\s*\([^;{}]*\)\s*$/
+const override=/^@(?:java\.lang\.)?Override\s+(?:(?:public|protected|final|synchronized)\s+){0,3}[\w$.\[\]]+(?:<[^;{}()@]*>)?\s+[A-Za-z_$][\w$]*\s*\([^;{}()@]*\)\s*(?:throws\s+[\w.]+(?:\s*,\s*[\w.]+)*)?$/
+function independentBody(body){
+ if(!body.trim()||/\b(?:class|interface|enum|record|assume\w*|abort\w*|skip\w*|Disabled|Ignore|TestAbortedException|AssumptionViolatedException|SkipException)\b/.test(body))return false
+ const stack=[]
+ let from=0
+ for(const {index:i,0:t} of body.matchAll(/[{};@]|\breturn\b/g)){
+  const insideObject=stack.at(-1)==='object'
+  if(t==='@'){
+   if(!insideObject||body.slice(from,i).trim())return false
+   continue
+  }
+  if(t==='return'){
+   if(insideObject||!stack.includes('override'))return false
+   continue
+  }
+  if(t==='{'){
+   if(stack.length>=64)return false
+   const head=body.slice(from,i).trim()
+   if(insideObject){
+    if(head.length>1024||!override.test(head))return false
+    stack.push('override')
+   }else stack.push(head.length<=1024&&anonymous.test(head)?'object':'block')
+  }else if(t==='}'){
+   if(!stack.length||insideObject&&body.slice(from,i).trim())return false
+   stack.pop()
+  }else if(insideObject)return false
+  from=i+1
+ }
+ return !stack.length
+}
+
+export function javaInsertions(old,src){
+ if(typeof old!=='string'||typeof src!=='string'||!old.length||src.length<=old.length||
+    src.length>2*1024*1024||/\r(?!\n)/.test(src)||/\r(?!\n)/.test(old))return null
+ const comments=[],current=[]
+ const before=skeleton(old,false,(i,j)=>comments.push(old.slice(i,j)))
+ const after=skeleton(src,false,(i,j)=>current.push([i,j]))
+ if(!before||!after)return null
+ const type=before.match(/\bclass\s+([A-Za-z_$][\w$]*)\s*\{/)?.[1]
+ if(!type)return null
+ const a=javaLayout(before,type,false),b=javaLayout(after,type,false)
+ if(!a?.plain||!b?.plain||b.found.length<=a.found.length||b.found.length-a.found.length>40)return null
+ const existing=new Set(a.found.map(m=>m.name))
+ if(existing.size!==a.found.length)return null
+ const additions=[],names=new Set()
+ let prior=0
+ for(const method of b.found){
+  const {name,start,end}=method
+  if(names.has(name))return null
+  names.add(name)
+  if(existing.has(name)){
+   const prev=a.found[prior++]
+   if(prev?.name!==name||old.slice(prev.start,prev.end)!==src.slice(start,end))return null
+   continue
+  }
+  const decl=after.slice(start,end)
+  const body=decl.slice(decl.indexOf('{')+1,-1)
+  if(!independentBody(body))return null
+  additions.push(method)
+ }
+ if(prior!==a.found.length||!outsideUnchanged(old,src,additions)||!outsideUnchanged(before,after,additions))return null
+ // A line break can split one old // comment into two masked segments.
+ // Only comments wholly inside a new method may be introduced.
+ let index=0,slot=0
+ for(const [start,end] of current){
+  while(slot<additions.length&&additions[slot].end<=start)slot++
+  const method=additions[slot]
+  if(method&&start>=method.start&&end<=method.end)continue
+  if(src.slice(start,end)!==comments[index++])return null
+ }
+ if(index!==comments.length)return null
+ // New tests must not share an identifier with helpers or overloads.
+ const calls=new Map()
+ for(const m of after.matchAll(/(?<![\w$])([A-Za-z_$][\w$]{0,95})\s*\(/g))calls.set(m[1],(calls.get(m[1])||0)+1)
+ return additions.every(m=>calls.get(m.name)===1)?additions:null
 }
 
 function python(file,src,code,accept){
@@ -185,9 +305,7 @@ function appended(file,src,baseline){
  if(!Object.hasOwn(baseline.files,file))return 0
  const old=baseline.originalTests?.get(file)
  if(!old)return -1
- if(file.endsWith('.java')&&!old.endsWith('}'))return -1
- const head=file.endsWith('.java')?old.slice(0,-1).trimEnd():old
- return src.startsWith(head+'\n')?head.length:-1
+ return src.startsWith(old+'\n')?old.length:-1
 }
 
 export async function executedMethods(project,baseline,state,added,options={}){
@@ -214,16 +332,20 @@ export async function executedMethods(project,baseline,state,added,options={}){
    remaining-=raw.length
    src=new TextDecoder('utf-8',{fatal:true}).decode(raw).replace(/\r\n?/g,'\n')
   }catch{return []}
-  const offset=appended(file,src,baseline)
-  if(offset<0)continue
   const py=file.endsWith('.py'),code=skeleton(src,py)
+  const inserted=!py&&Object.hasOwn(baseline.files,file)
+    ?javaInsertions(baseline.originalTests?.get(file),src.trimEnd()):null
+  if(!py&&Object.hasOwn(baseline.files,file)&&!inserted)continue
+  const offset=py?appended(file,src,baseline):0
+  if(offset<0)continue
   if(!code)continue
   const parse=py?python:java
   const withFields=!py&&options?.fields===true
   parse(file,src,code,(name,start,end,matches,fields)=>{
    const expected=rows.get(name)
    if(!expected||!matches(expected))return
-   const unique=!found.has(name)&&start>=offset&&end-start<=24*1024
+   const fresh=inserted?inserted.some(m=>m.name===name&&m.start===start&&m.end===end):start>=offset
+   const unique=!found.has(name)&&fresh&&end-start<=24*1024
    found.set(name,unique?{name,body:src.slice(start,end).trimEnd(),...(withFields?{fields}:{})}:null)
   },withFields)
  }

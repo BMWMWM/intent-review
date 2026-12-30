@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {projectRoot,scan} from '../tracker/project.mjs'
 import {addedCases,suiteOf} from '../desktop/collaboration.mjs'
-import {executedMethods} from '../desktop/evidence-methods.mjs'
+import {executedMethods,javaInsertions} from '../desktop/evidence-methods.mjs'
 
 const java='src/test/java/com/shop/DeliveryTest.java'
 const py='tests/test_shipping.py'
@@ -193,4 +193,102 @@ test('原测试类末尾追加方法可以沿用已核对的字段，Python 不�
  const methods=await f.read(state,[...passed,report('test_fee','test_shipping')],fieldOptions)
  assert.deepEqual(methods,[{name:'branchRule',body:declaration,fields:local.slice('private final '.length)},
   {name:'test_fee',body:python.trimEnd()}])
+})
+
+test('Java 在首项、中间和尾部同时插入独立方法，保留字段、旧方法顺序及精确位置',async t=>{
+ const first='@Test\n  public void start() { assertEquals("}", value()); }'
+ const middle='@Test\n  public void monthStart() { /* } */ assertEquals(2, next(1)); }'
+ const adjacent='@org.junit.jupiter.api.Test final void following() { if (ok) { check(); } }'
+ const tail='@Test void end() throws IOException { writeCheck(); }'
+ const joinMethods=(...methods)=>unit(methods.map(s=>'  '+s).join('\n\n'))
+ const old=joinMethods(local,source,declaration)
+ const next=joinMethods(first,local,source,middle,adjacent,declaration,tail)
+ const wanted=[['start',first],['monthStart',middle],['following',adjacent],['end',tail]]
+ assert.deepEqual(javaInsertions(old,next),wanted.map(([name,body])=>({name,start:next.indexOf(body),end:next.indexOf(body)+body.length})))
+ const crlf=s=>s.replaceAll('\n','\r\n')
+ assert.deepEqual(javaInsertions(crlf(old),crlf(next)).map(m=>crlf(next).slice(m.start,m.end)),wanted.map(([,body])=>crlf(body)))
+ const f=await setup(t,{[java]:old})
+ const rows=[...wanted.map(([name])=>report(name)),report('freeShipping'),report('branchRule')]
+ assert.deepEqual(await f.read(await f.put({[java]:next}),rows),wanted.map(([name,body])=>({name,body})))
+})
+
+test('对齐共同的 Test 注解时按完整声明定位，保持插入前后原方法字节',()=>{
+ const first='@Test\n  public void januaryEnd() { assertTrue(ok()); }'
+ const last='@Test\n  public void acrossMidmonth() { assertEquals(16, adjust(14)); }'
+ const extra='@Test\n  public void monthStartSunday() { assertEquals(2, adjust(1)); }'
+ const old=unit('  '+first+'\n\n  '+last)
+ const next=old.replace(last,extra+'\n\n  '+last)
+ const hit=javaInsertions(old,next)
+ assert.deepEqual(hit.map(m=>m.name),['monthStartSunday'])
+ assert.equal(next.slice(hit[0].start,hit[0].end),extra)
+ assert.equal(javaInsertions(old,next.replace('adjust(14)','adjust(15)')),null)
+ assert.equal(javaInsertions(old,joinWrong()),null)
+ function joinWrong(){return unit('  '+last+'\n\n  '+extra+'\n\n  '+first)}
+})
+
+test('拒绝夹带修改、重复名称、跳过测试、非成员插入和伪装声明',async t=>{
+ const old=unit([local,'// summary // annotation',source,'void helper() { verify(); }',declaration].join('\n'))
+ const fresh='@Test void additional() { assertTrue(check()); }'
+ const insert=body=>old.replace(source,body+'\n'+source)
+ const altered=insert(fresh)
+ const bad=[
+  old,altered.replace('fee(80)','fee(81)'),altered.replace(source,''),altered.replace(local,''),
+  altered.replace('class DeliveryTest','class Renamed'),altered.replace('private final','private'),
+  altered.replace('void helper','@Test void helper'),altered.replace('verify();','verifyOther();'),
+  altered.replace('package com.shop;','package com.shop; import other.New;'),
+  insert(fresh+'\n'+fresh),insert(fresh.replace('additional','freeShipping')),insert(fresh.replace('additional','helper')),
+  insert('int count;\n'+fresh),insert('static { update(); }\n'+fresh),insert(fresh+'\nvoid second() {}'),
+  insert('@Disabled\n'+fresh),insert('@Ignore '+fresh),insert(fresh+'\n@Disabled'),
+  insert(fresh.replace('assertTrue(check());','Assumptions.assumeTrue(false);')),
+  insert(fresh.replace('assertTrue(check());','return;')),insert('/* '+fresh+' */'),insert('// '+fresh),
+  insert(fresh+'\n// comment'),insert('class Other { '+fresh+' }'),insert(fresh+'\n;'),
+  old.replace('verify();',fresh+' verify();'),old.replace('// summary //','// summary\n'+fresh+'\n//'),
+  old.replace('check(localBook);','String text = "'+fresh+'"; check(localBook);'),
+  old.replace('assertEquals(0, fee(80));','assertEquals(0, fee(80)); } '+fresh+' {'),
+  insert(fresh+'\n/*'),insert(fresh+'\n\\u002f\\u002f'),insert(fresh+'\n@Test void broken() {')
+ ]
+ for(const text of bad)assert.equal(javaInsertions(old,text),null,text)
+ const f=await setup(t,{[java]:old})
+ const withField=unit(old.split('\n').slice(2,-2).join('\n')+'\n'+fresh+'\nint later;')
+ assert.deepEqual(await f.read(await f.put({[java]:withField}),[report('additional')]),[])
+})
+
+test('普通测试内可插入带两个覆写方法的匿名对象，仍只识别外层的新增测试',async t=>{
+ const old=unit(source+'\n'+declaration)
+ const method=`@Test
+  public void beforeNextMonth() {
+    HolidayCalendar calendar = new HolidayCalendar() {
+      @Override
+      public boolean isHoliday(LocalDate date) {
+        if (weekend(date)) { return true; }
+        return date.isBefore(end);
+      }
+      @java.lang.Override
+      public HolidayCalendarId getId() {
+        return HolidayCalendarId.of("date} @Test");
+      }
+    };
+    assertEquals(expected, adjust(date, calendar));
+  }`
+ const next=old.replace(declaration,method+'\n'+declaration)
+ const i=next.indexOf(method)
+ assert.deepEqual(javaInsertions(old,next),[{name:'beforeNextMonth',start:i,end:i+method.length}])
+ const f=await setup(t,{[java]:old})
+ const state=await f.put({[java]:next})
+ const names=['getId','isHoliday','freeShipping','beforeNextMonth','branchRule']
+ assert.deepEqual(await f.read(state,names.map(name=>report(name))),[{name:'beforeNextMonth',body:method}])
+ for(const bad of [
+  next.replace('fee(80)','fee(81)'),
+  next.replace('new HolidayCalendar()','buildCalendar()'),
+  next.replace('@Override','@Test'),next.replace('@Override','@Override @Test'),
+  next.replace('@Override','@Disabled @Override'),next.replace('@Override','int field; @Override'),
+  next.replace('return true;', 'Assumptions.assumeTrue(false); return true;'),
+  next.replace('return true;', 'class Extra { @Test void nested() { go(); } } return true;'),
+  next.replace('assertEquals(expected','return; assertEquals(expected'),
+  next.replace('assertEquals(expected','} @Override public void other() { assertEquals(expected'),
+  next.replace('assertEquals(expected','} static { assertEquals(expected'),
+  next.replace('@Test\n  public void beforeNextMonth','@Override\n  public void beforeNextMonth'),
+  old.replace('assertEquals(0, fee(80));','assertEquals(0, fee(80)); }\n'+method+'\n{'),
+  old.replace('check(localBook);',method+'\ncheck(localBook);')
+ ])assert.equal(javaInsertions(old,bad),null,bad)
 })

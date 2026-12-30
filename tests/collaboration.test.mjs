@@ -358,3 +358,17 @@ test('Map 键名不阻塞同轮回传，疑似凭据仍留在本机',async t=>{
   assert.throws(()=>addedCases(before,after),/敏感/)
  }
 })
+
+test('Java 在原两个方法之间只增加新方法：原方法留存，新增结果须真实完成',async t=>{
+ const f=await fixture(t)
+ const target=join(f.root,'PaymentTest.java')
+ const before='public class PaymentTest {\n  @Test public void april() { check(4); }\n\n  @Test public void may() { check(5); }\n}\n'
+ await writeFile(target,before)
+ const initial=receipt(await f.refresh(),[original])
+ const collab=await createReview({baseline:initial,root:f.root,source:'codex',allowRepair:true,
+   notify:()=>{},valid:()=>true,refresh:f.refresh,run:async()=>receipt(await f.refresh(),[original,failed])})
+ t.after(()=>collab.stop())
+ await writeFile(target,before.replace('  @Test public void may()', '  @Test public void '+failed[0]+'() { check(30); }\n\n  @Test public void may()'))
+ const reply=await collab.feedback({worktree:initial.worktree,sessionId:'s',taskId:'t',source:'codex',type:'stop',text:collab.marker})
+ assert.equal(reply?.decision,'block')
+})

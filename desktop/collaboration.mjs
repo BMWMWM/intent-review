@@ -1,3 +1,4 @@
+import {javaInsertions} from './evidence-methods.mjs'
 import {opinionReply} from './reviewer.mjs'
 import {reviewContext} from './review-context.mjs'
 // Single-use, same-session review. Tests, branches and build configuration
@@ -89,10 +90,7 @@ function onlyAppend(name,old,text){
   // No statements inserted into the final existing method.
   return /^(?:@|def test_|class Test|async def test_)/.test(text.slice(old.length).replace(/^\n+/, ''))
  }
- if(!name.endsWith('.java')||!old.endsWith('}')||!text.endsWith('}'))return false
- const head=old.slice(0,-1).trimEnd()
- if(!text.startsWith(head+'\n'))return false
- return /^\s*@(?:org\.junit\.(?:jupiter\.api\.)?)?(?:Test|ParameterizedTest)\b/.test(text.slice(head.length,-1))
+ return name.endsWith('.java')&&!!javaInsertions(old,text)
 }
 function notes(text,items){
  const reported=new Map(reportedTests(text))
@@ -131,7 +129,7 @@ const progress=(n)=>`共 ${n.total} 项，${n.total-n.skipped-n.errors-n.failed}
 export function autoGuidance(repair){
  return [
   '本项目已启用本机自动验收。这条规则适用于本会话每一轮独立的业务需求，用户只要说明业务现象、约束或希望得到的结果，就应主动检查遗漏场景。无需用户提到测试、验收、实现或修复。先区分实际需求和单纯咨询。普通问答、解释、方案讨论、评审和文档工作不改代码。尊重本轮的只读、暂停和其他限制。要求不清楚时先澄清。',
-  '对明确的业务任务，阅读相关源码和已有用例，以用户的业务预期为准，先为遗漏场景补写独立可运行的回归断言。覆盖用户提到的正常、边界和反例。优先新建独立测试文件，沿用项目许可证头。明确列出的输入输出样例优先用独立的直接相等断言，直接比较期望值和业务调用结果，不用间接辅助方法。使用简短且全局唯一的英文方法名，每个场景一个普通方法，避免参数化名称和动态显示名。不删除、修改或跳过现有测试，不更改配置、脚本、样本，不根据现状倒推预期。',
+  '对明确的业务任务，阅读相关源码和已有用例，以用户的业务预期为准，先为遗漏场景补写独立可运行的回归断言。覆盖用户提到的正常、边界和反例。优先新建独立测试文件，沿用项目许可证头。扩展已有测试类时不得改动旧方法、导入、字段或注解，需要新依赖时另建独立测试类。明确列出的输入输出样例优先用独立的直接相等断言，直接比较期望值和业务调用结果，不用间接辅助方法。使用简短且全局唯一的英文方法名，每个场景一个普通方法，避免参数化名称和动态显示名。不删除、修改或跳过现有测试，不更改配置、脚本、样本，不根据现状倒推预期。',
   '若已有接口足以表达要求，先只补写断言，保留原实现等本机助手反馈。全新接口无法编译时，可按用户要求完成必要的新功能并附断言。除非用户另有明确要求，不自行启动测试，不提交或发布。新增后简述业务依据，并在最终回复中每条单列一行“验收用例 方法名 中文业务预期”，本机助手会自动执行。若只有业务代码变动且仍需补写断言，在最终回复单独一行写“已更新业务实现，尚缺对应断言”。未发生相应改动不要输出这些说明。',
   '涉及角色、额度、审批、状态或权限时，把每个判断的前提和结果写在同一测试方法中，直接给出真实角色、动作前的数量、业务状态和执行调用。尽量不用隐藏条件的测试辅助函数。允许操作与应否发出通知等副作用要分别断言。',
   quoteGuidance,
