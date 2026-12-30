@@ -392,6 +392,9 @@ const startView=()=>`<div class="welcome">
  <div class="actions">${btn('parse','整理要求','arrow-right','primary')}</div></div>
  </div>
  <div class="standalone row"><div><h3>已经有测试报告？</h3><small>直接打开或拖入 JUnit XML，查看失败、跳过和执行错误。无需选择项目。</small></div>${btn('import','打开测试报告','file-up','soft')}</div>`
+function statusOnlySources(){
+ return !project||paused?[]:project.sources.filter(k=>k!=='manual'&&arrivals.get(k)?.event&&!arrivals.get(k)?.prompt)
+}
 function header(){
  const rows=annotated(),active=rows.filter(r=>!r.retired),verified=active.filter(r=>!need(r))
  const summary=active.length?`${active.length} 项有效要求，${verified.length} 项已验证，${active.length-verified.length} 项待处理。${rows.length-active.length?'另有 '+(rows.length-active.length)+' 项已撤回。':''}`:project?project.sources.length?'接收新指令后，请核对候选要求。只有关联的测试证据才能用于验收。':'可接入开发工具接收新指令，也可以直接添加要求。':'支持来自任意工具的任务说明与运行结果。'
@@ -403,7 +406,8 @@ function header(){
  if(project&&!paused&&project.listening!==false&&project.sources.some(k=>k!=='manual')){
   const shown=project.sources.filter(k=>k!=='manual')
   const arrived=shown.filter(k=>arrivals.get(k)?.prompt)
-  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):shown.map(k=>names[k]).join('、')+' · 等待首条指令'
+  const partial=statusOnlySources()
+  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):partial.length?partial.map(k=>names[k]).join('、')+' · 仅收到状态，未收到指令原文':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
   head.querySelector('.section .fill').insertAdjacentHTML('beforeend','<p class="sourceState">'+safe(label)+'</p>')
  }
  $('#notice').textContent=project?.warnings.join(' ')||''
@@ -414,6 +418,12 @@ function header(){
 function tasksView(){
  const rows=annotated(),pending=todo()
  if(!rows.length&&!project&&!reports.length)return startView()
+ if(!rows.length&&statusOnlySources().length&&!events.some(e=>e.prompt)){
+  return `<div class="surface quick"><h2>补充原指令</h2>
+   <p class="hint">工具只发来了任务状态。跨会话转交的消息可能不含原文，助手不会从回复猜测要求。粘贴一次即可继续，后续按已确认的清单复验。</p>
+   <textarea id="quick" aria-label="补充原指令" placeholder="粘贴发给编程工具的要求…"></textarea>
+   <div class="actions">${btn('parse','整理要求','arrow-right','primary')}</div></div>`
+ }
  if(!rows.length)return `<div class="surface empty">${I('clipboard-list')}<h3>还没有本轮要求</h3><p>${events.some(e=>e.prompt)?'收到新的开发指令，确认提取内容后生成清单。':'可以只查看执行结果。要判断需求是否满足，请先添加要求。'}</p>${btn('new','添加要求','plus','primary')} ${btn('toReports','查看报告','flask-conical','soft')}</div>`
  const view=filter==='open'?pending:rows
  const choice=view.find(t=>t.id===focused)||view[0];focused=choice?.id||''
@@ -451,14 +461,18 @@ function eventView(){
  ${events.map(e=>`<div class="line"><div class="row"><b>${safe(e.title)}</b><time>${stamp(e.at)}</time></div><p>${safe(e.body)}</p>${e.prompt?`<div class="actions">${btn('take','核对候选要求','list-checks','soft tiny',e.id)}${btn('dismiss','忽略','','tiny',e.id)}</div>`:e.hiddenPrompt?btn('returnPrompt','手动提取要求','plus','tiny link',e.id):''}</div>`).join('')||'<div class="empty">选择一个项目，或者在清单中新增要求，即可看到本轮变化。</div>'}</div>`
 }
 function draw(){
- const quick=draftText
+ const quick=draftText,editing=$('#quick')
+ const selection=editing&&editing===document.activeElement?[editing.selectionStart,editing.selectionEnd]:null
  header()
  const waiting=events.filter(e=>e.prompt)
  const candidates=waiting.length?analyzePrompt(waiting[0].prompt.raw,requirements).proposals:[]
  const glimpse=candidates.slice(0,3).map(t=>t.action+' · '+t.title.slice(0,52)+(t.title.length>52?'…':'')).join('　/　')
  area.innerHTML=workflow()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
   (tab==='tasks'?tasksView():tab==='reports'?reportsView():eventView())
- if(quick&&$('#quick'))$('#quick').value=quick
+ if($('#quick')){
+  $('#quick').value=quick
+  if(selection){$('#quick').focus({preventScroll:true});$('#quick').setSelectionRange(...selection)}
+ }
  persistReview()
 }
 function go(target){tab=target;draw();scrollTo(0,0)}
@@ -575,7 +589,7 @@ function signalLine(){
  if(!el)return
  const k=el.dataset.key
  const signal=arrivals.get(k)
- el.textContent=paused?'项目已暂停':signal?.prompt?'已收到 '+names[k]+' 的新指令 · '+stamp(signal.prompt):signal?.event?'已收到状态，仍在等候新指令':'等待首条指令'
+ el.textContent=paused?'项目已暂停':signal?.prompt?'已收到 '+names[k]+' 的新指令 · '+stamp(signal.prompt):signal?.event?'仅收到状态，未收到指令原文。可以回到清单补充。':'等待首条指令'
  el.classList.toggle('connected',!!signal?.prompt&&!paused)
  const view=$('#inspectPrompt')
  if(view)view.hidden=!signal?.prompt||paused

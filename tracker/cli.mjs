@@ -6,6 +6,8 @@ import { projectRoot, relativeName, MiB } from './project.mjs'
 import { mask, send } from './bridge.mjs'
 import { hookSources } from './setup.mjs'
 
+const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
+
 const help = `本轮验收接入工具。需先打开相同项目并授权来源。
   prompt --project .                                  从标准输入分享本轮要求
   change --project . --path src/date.js               可重复指定文件
@@ -49,6 +51,10 @@ export function fromHook(project, source, data) {
   const event = {source, sessionId:data.session_id,taskId:source === 'codex' ? data.turn_id : data.prompt_id || data.turn_id || ''}
   if (data.hook_event_name === 'UserPromptSubmit') {
     if (data.source && source === 'qwen') return
+    // Only a standalone Codex header marks a generated suggestion. A user
+    // quoting or discussing that sentence still submits a normal prompt.
+    if (source === 'codex' && typeof data.prompt === 'string' &&
+        data.prompt.trimStart().split(/\r?\n/,1)[0].trimEnd() === suggestionHeader) return
     const text = mask(source === 'qwen' ? data.submitted_prompt : data.prompt)
     if (text) return {...event, type:'prompt',text}
     return {...event,type:'error',text:'未收到可确认的本轮提交原文，请手动提供。'}

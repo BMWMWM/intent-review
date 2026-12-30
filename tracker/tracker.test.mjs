@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openTracker } from './index.mjs'
 import { setup } from './setup.mjs'
+import { fromHook } from './cli.mjs'
 import { send } from './bridge.mjs'
 import { projectRoot } from './project.mjs'
 
@@ -281,6 +282,20 @@ test('Codex 仅接受当前项目本地会话的提交、停止与中断，忽�
   await tracker.setSources(['cursor'])
   await hook('UserPromptSubmit',{prompt:'已撤权'})
   assert.equal(tracker.state.events.length,3)
+})
+
+test('Codex 只忽略独立的下一条消息建议标记，普通提及、其他来源和停止通知照常接收',()=>{
+  const root=path.resolve('synthetic')
+  const marker='This is an app-generated request for a suggested next user message. The user did not write this message.'
+  const hook=(prompt,source='codex',extra={})=>fromHook({root},source,{
+    cwd:root,session_id:'synthetic',turn_id:'one',hook_event_name:'UserPromptSubmit',prompt,...extra
+  })
+  for(const text of [marker,marker+'\n\n生成后续建议','  '+marker+'\r\n后续说明'])assert.equal(hook(text),undefined)
+  for(const text of ['请过滤该消息：'+marker,'“'+marker+'”这句话怎么翻译？',marker+' 请解释这段话。','保留原句\n'+marker]){
+    assert.equal(hook(text)?.text,text)
+  }
+  assert.equal(hook(marker,'claude')?.text,marker)
+  assert.equal(hook(marker,'codex',{hook_event_name:'Stop',last_assistant_message:marker})?.type,'stop')
 })
 
 test('Cursor 桌面事件限定单根项目，不读取附件、历史、其他响应和思考段',socketOnly,async t=>{
