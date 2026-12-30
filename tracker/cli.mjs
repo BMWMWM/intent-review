@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { projectRoot, relativeName, MiB } from './project.mjs'
-import { codexStop, feedbackJSON, mask, send, validOrigin } from './bridge.mjs'
+import { codexStop, comparisonDigest, feedbackJSON, mask, send, validOrigin } from './bridge.mjs'
 import { codexSessionSources, feedbackSources, hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
@@ -13,6 +13,7 @@ const validId = value => typeof value === 'string' && /^[\p{L}\p{N}._:@+-]{1,128
 
 const help = `本轮验收接入工具。需先打开相同项目并授权来源。
   origin --project /项目绝对路径 --session 会话编号 --task 轮次编号  仅供发送端通过标准输入核对已转交的业务文本
+  compare --project /项目绝对路径 --session 会话编号 --task 轮次编号  仅向本机发送绑定当前轮的比对指纹
   prompt --project .                                  从标准输入分享本轮要求
   change --project . --path src/date.js               可重复指定文件
   begin --project . --run 17 --report result.xml --bind '{"requirement":"日期","test":"日期测试","paths":["src/date.js"]}'
@@ -92,9 +93,10 @@ export async function runCli(args,{canWake,wake}={}) {
   const [type,...rest] = args
   if (!type || type === '--help' || type === 'help') { console.log(help); return 0 }
   const hook = type === 'hook'
+  const receipt = type === 'origin' || type === 'compare'
   try {
     const str = {type:'string'}
-    const {values:v,tokens} = parseArgs({args:rest,tokens:type==='origin',options:{
+    const {values:v,tokens} = parseArgs({args:rest,tokens:receipt,options:{
       project:str,session:str,task:str,source:str,run:str,report:str,feedback:str,
       path:{...str,multiple:true},bind:{...str,multiple:true}
     }})
@@ -104,17 +106,19 @@ export async function runCli(args,{canWake,wake}={}) {
         feedbackSources.includes(v.source) && ['prompt','stop'].includes(v.feedback)
       if (!hook || !supported) throw new Error()
     }
-    if (type === 'origin') {
+    if (receipt) {
       const keys = tokens.map(t=>t.name)
       if (keys.length !== 3 || !['project','session','task'].every(k=>keys.includes(k)) ||
           !path.isAbsolute(v.project) || !validId(v.session) || !validId(v.task)) throw new Error()
       const project = await projectRoot(v.project)
-      const origin = {source:'codex',type,sessionId:v.session,taskId:v.task,requestId:randomUUID()}
-      // Never wake a client or read stdin on an unavailable or unrelated turn.
-      if (await send(project,{...origin,probe:true}) !== 'ok') throw new Error()
-      const text = await stdin(16*1024,2500,true)
-      if (!validOrigin(text) || await send(project,{...origin,probe:false,text}) !== 'ok') throw new Error()
-      console.log('发送端回执已接收，仅用于核对本轮内容。')
+      const scope = {source:'codex',type,sessionId:v.session,taskId:v.task,requestId:randomUUID()}
+      // No wake-up and no stdin read before this project's native opt-in.
+      if (await send(project,{...scope,probe:true}) !== 'ok') throw new Error()
+      const input = await stdin(16*1024,2500,true)
+      if (!validOrigin(input)) throw new Error()
+      const text = type === 'compare' ? comparisonDigest(project.worktree,v.session,v.task,input) : input
+      if (await send(project,{...scope,probe:false,text}) !== 'ok') throw new Error()
+      console.log(type === 'compare' ? '本轮比对指纹已接收。' : '发送端回执已接收，仅用于核对本轮内容。')
       return 0
     }
     const project = await projectRoot(v.project)

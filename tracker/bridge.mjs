@@ -1,4 +1,5 @@
 import { createServer, connect } from 'node:net'
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, unlink } from 'node:fs/promises'
 
 import { feedbackSources, hookSources } from './setup.mjs'
@@ -10,7 +11,7 @@ const maxRequest = 128 * 1024
 // still have their own shorter timeout in the client.
 export function feedbackLimits(source,type) {
   if (!feedbackSources.includes(source)) return
-  if (source === 'codex' && type === 'origin') return {callback:2400,socket:2600,client:2900}
+  if (source === 'codex' && (type === 'origin' || type === 'compare')) return {callback:2400,socket:2600,client:2900}
   if (type === 'stop') return source === 'codex' ?
     {callback:311000,socket:315000,client:320000} : {callback:139000,socket:140000,client:145000}
   if (source === 'codex' && (type === 'session'||type === 'prompt')) {
@@ -142,6 +143,16 @@ export function mask(text) {
     .replace(/(?:口令|密码|密钥|令牌|凭据|password|passwd|api[_-]?key|secret|token|authorization|cookie)["']?\s*[:=：]\s*[^\n]*/gi, '［已遮盖］')
     .replace(/(?:bearer\s+|sk-|gh[pousr]_|github_pat_|AKIA)[\w+\-/.=]{8,}/gi, '［已遮盖］')
     .replace(/https?:\/\/\S+@/gi, '［已遮盖］@').trim()
+}
+
+// Digest-only comparison for a sender and an independently obtained quote.
+// The frame commits to the transport, project and exact turn. This is a
+// content comparison, not authentication of the party using the local socket.
+export function comparisonDigest(worktree,sessionId,taskId,text) {
+  if (![worktree,sessionId,taskId].every(v=>typeof v === 'string' && v.length > 0 && v.length <= 128) ||
+      typeof text !== 'string' || !text.isWellFormed()) throw unavailable()
+  const frame = ['intent-review.compare.v1','codex',worktree,sessionId,taskId,text.replace(/\r\n/g,'\n').trim()]
+  return createHash('sha256').update(JSON.stringify(frame),'utf8').digest('hex')
 }
 
 // A sender receipt is only a comparison input. Validate twice, including

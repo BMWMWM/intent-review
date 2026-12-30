@@ -3,6 +3,7 @@ import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './proj
 import { codexStop, feedbackJSON, feedbackLimits, listen, mask, validOrigin, sources as allowedSources } from './bridge.mjs'
 import { codexSessionSources, feedbackSources } from './setup.mjs'
 
+const receiptType = type => type === 'origin' || type === 'compare'
 const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
 function id(value) {
   if (value == null || value === '') return ''
@@ -41,6 +42,9 @@ export async function openTracker(root, onUpdate, options = {}) {
   let eventSize = 0, dropped = false, lastState
   let queue = Promise.resolve()
   const waiting = new Map(), probes = new Map()
+  // A fingerprint preflight is single-use even if the entire request pair is
+  // replayed. Retain only opaque tickets, never the content or its digest.
+  const comparisonTickets = new Map()
   const allowed = source => !closed && sources.has(source)
   function serialize(work) {
     const revision = epoch
@@ -177,7 +181,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   async function feedback(event) {
     const {source,type} = event
     if (typeof options.feedback !== 'function' || !feedbackSources.includes(source) ||
-        !event.sessionId || (source === 'codex' && type !== 'session' && !event.taskId)) return type === 'origin' ? 'invalid' : 'ok'
+        !event.sessionId || (source === 'codex' && type !== 'session' && !event.taskId)) return receiptType(type) ? 'invalid' : 'ok'
     const readonly = Object.freeze({...event,files:Object.freeze({}),
       paths:Object.freeze([]),bindings:Object.freeze([])})
     const task = Promise.resolve().then(() => allowed(source) ? options.feedback(readonly) : null)
@@ -190,7 +194,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     timer.unref()
     try {
       const response = await Promise.race([task,cancel])
-      if (type === 'origin') return allowed(source) && response === true ? 'ok' : 'invalid'
+      if (receiptType(type)) return allowed(source) && response === true ? 'ok' : 'invalid'
       return allowed(source) ? feedbackJSON(type,response) : '{}'
     } catch { return '{}' }
     finally { clearTimeout(timer); waiting.delete(release) }
@@ -198,18 +202,24 @@ export async function openTracker(root, onUpdate, options = {}) {
 
   async function receive(data) {
     const {type,source} = data
-    if (type === 'origin') {
+    if (receiptType(type)) {
       const {sessionId,taskId,requestId,probe} = data
+      const validBody = type === 'compare' ? typeof data.text === 'string' && /^[a-f0-9]{64}$/.test(data.text) : validOrigin(data.text)
       if (source !== 'codex' || !allowed(source) || !id(sessionId) || !id(taskId) ||
           typeof probe !== 'boolean' || typeof requestId !== 'string' ||
           !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(requestId) ||
           Object.keys(data).length !== (probe ? 7 : 8) ||
-          (probe ? Object.hasOwn(data,'text') : !validOrigin(data.text))) invalid()
+          (probe ? Object.hasOwn(data,'text') : !validBody)) invalid()
       // Bind the CLI's text-free preflight to a single submission. Never put
       // this comparison-only data in the project event queue or scan history.
-      const key = JSON.stringify([sessionId,taskId,requestId])
+      const key = JSON.stringify([type,source,project.worktree,sessionId,taskId,requestId])
       const now = Date.now(),revision = epoch
       for (const [k,expires] of probes) if (expires <= now) probes.delete(k)
+      if (type === 'compare' && probe) {
+        for (const [nonce,expires] of comparisonTickets) if (expires <= now) comparisonTickets.delete(nonce)
+        if (comparisonTickets.has(requestId) || comparisonTickets.size >= 256) invalid()
+        comparisonTickets.set(requestId,now+20*60*1000)
+      }
       if (!probe && !probes.delete(key)) invalid()
       const result = await feedback({id:randomUUID(),type,source,sessionId,taskId,probe,
         worktree:project.worktree,text:probe?'':data.text,at:new Date().toISOString()})
@@ -303,6 +313,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   function close() {
     if (closed) return
     closed = true
+    comparisonTickets.clear()
     signal?.removeEventListener('abort',close)
     ++epoch
     probes.clear()

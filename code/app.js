@@ -594,7 +594,7 @@ function autoBar(){
  <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
 }
 function memoryLabel(a){
- const lines=[a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.memoryNotice].filter(Boolean)
+ const lines=[a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.memoryNotice].filter(Boolean)
  return lines.length?`<small>${safe(lines.join(' · '))}</small>`:''
 }
 async function showMemories(){
@@ -614,6 +614,7 @@ function manageAuto(){
  modal('自动验收设置',`<div class="inset"><b>${safe(tLabel(project.root))}</b><p>${safe(autoLabels[a.phase])}</p><small>${safe(a.runtimeLabel||'请检查本机配置')}${a.allowRepair?' · 每轮最多修复一次':''}</small>${memoryLabel(a)}</div>
  <p>仅在此项目使用。打开项目或收到可信的 Codex 启动与提交事件时，助手可自动启动。补测和修复由原会话按你的要求完成。暂停跟踪可暂时停用。</p>
  <div class="actions prefsActions">${!relayActive()?btn('changeAuto','调整授权','','soft'):''}${a.memory?btn('memories','查看业务记忆','','soft'):''}</div>
+ ${a.phase==='ready'&&(a.independent||a.memory)&&!relayActive()?`<p class="hint">转交工具可用本轮指纹核对重启前的会话。仅本次打开有效，不读取历史消息。</p><div class="actions prefsActions">${btn('comparison',a.compare?'停用旧会话核对':'核对旧会话','','soft')}</div>`:''}
  <div class="actions prefsActions">${btn('autoForget','撤销项目授权','unplug','danger')}${btn('runSettings','查看本机留存','settings-2','soft')}</div>
  <p class="hint">撤销会停止当前测试，清除本机自动执行设置和项目业务记忆。保留项目接入和已有文件，需要时可从接入工具中单独移除。</p>
  <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
@@ -685,6 +686,7 @@ const relayActive=()=>relay&&['armed','writing','testing','checking','repair','r
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
 function requestLabel(request){
  if(request?.origin==='sender'){
+  if(request.fingerprint)return '会话引文与发送端指纹一致'
   if(request.comparison==='changed')return '发送端与引文不一致'
   if(request.comparison==='same')return '发送端原文与引文一致'
   return '发送端原文，未取得引文'
@@ -1316,6 +1318,16 @@ function act(a,k){
  case 'relayOff':if(project){if(relay?.automatic)void host.autoControl(project.worktree,'cancel');else void host.closeReview(project.worktree)}break
  case 'autoSetup':void setupAuto();break
  case 'autoManage':manageAuto();break
+ case 'comparison':{
+  if(!projectMode||!project)break
+  const tree=project.worktree,mode=projectMode.compare?'comparison-off':'comparison-on'
+  void host.autoControl(tree,mode).then(r=>{
+   if(tree!==project?.worktree||r.cancel)return
+   if(r.ok){close();toast(mode==='comparison-on'?'本次允许核对旧会话。':'本次已停用旧会话核对。')}
+   else hint(r.error)
+  })
+  break
+ }
  case 'changeAuto':void setupAuto(true);break
  case 'memories':void showMemories();break
  case 'clearMemory':{

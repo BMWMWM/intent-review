@@ -6,7 +6,7 @@ import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
 export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,reviewer=null}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
- let history=[],memoryNotice=''
+ let history=[],memoryNotice='',compare=false
  const sessions=new Set(),seen=new Set(),ignored=new Set(),turns=new Set()
  const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
  // Optional sender notices are inert. They never create a turn, authorize
@@ -30,7 +30,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,independent,memory,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,compare,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -127,7 +127,10 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  // already being checked, never for a client that only sent a preflight.
  function receiveOrigin(event,turn){
   const active=current
-  const eligible=()=>source==='codex'&&event.taskId&&sessions.has(event.sessionId)&&alive()&&
+  // Recovery is opt-in for this open project only. Even after confirmation
+  // it accepts a digest, never a pre-start raw prompt or a new privilege.
+  const hashOnly=event.type==='compare'
+  const eligible=()=>source==='codex'&&event.taskId&&(hashOnly?compare:sessions.has(event.sessionId))&&alive()&&
    ready&&active===current&&active?.dormant()&&!ignored.has(turn)&&!turns.has(turn)
   if(!eligible()||pending.has(turn)||typeof event.probe!=='boolean')return false
   const prior=origins.get(turn)
@@ -136,11 +139,11 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }else{
    // The tracker binds its one-use ticket to the IPC caller. Recheck that
    // this review is still the one that admitted the body's preflight.
-   if(!prior?.approved||prior.expires<=Date.now())return false
+   if(!prior?.approved||prior.hashOnly!==hashOnly||prior.expires<=Date.now())return false
    forget(turn)
-   if(!validOrigin(event.text))return false
+   if(hashOnly?typeof event.text!=='string'||!(/^[a-f0-9]{64}$/.test(event.text)):!validOrigin(event.text))return false
   }
-  const item={probe:event.probe}
+  const item={probe:event.probe,hashOnly}
   origins.set(turn,item)
   item.ready=(async()=>{
    const cancelled=new Promise(resolve=>{item.cancel=()=>resolve(false)})
@@ -152,7 +155,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
      if(pending.has(turn))return false
      item.approved=true
     }else{
-     const entry=demand(event.text,'sender')
+     const entry=hashOnly?{comparisonDigest:event.text}:demand(event.text,'sender')
      if(!entry)return false
      item.entry=entry
     }
@@ -177,7 +180,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  async function feedback(event){
   if(!alive()||event.source!==source||event.worktree!==checked.worktree||!event.sessionId)return null
   const turn=event.taskId?JSON.stringify([event.sessionId,event.taskId]):event.sessionId
-  if(event.type==='origin')return receiveOrigin(event,turn)
+  if(event.type==='origin'||event.type==='compare')return receiveOrigin(event,turn)
   if(event.type==='prompt'||event.type==='error')forget(turn)
   if(event.type==='error')limit(ignored,turn)
   if(event.type==='stop'&&ignored.has(turn))return null
@@ -232,6 +235,14 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }finally{if(key)pending.delete(turn)}
  }
  const controller={
+  setComparison(enabled){
+   if(typeof enabled!=='boolean'||!alive()||source!=='codex'||controller.busy()||!ready||!last||
+      !(independent||memory))return false
+   compare=enabled
+   for(const [key,item] of origins)if(item.hashOnly){limit(ignored,key);forget(key)}
+   tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot})
+   return true
+  },
   async clearMemory(){
    if(!memory||controller.busy()||!alive())return false
    const was=current

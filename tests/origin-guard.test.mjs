@@ -1,3 +1,4 @@
+import {comparisonDigest} from '../tracker/bridge.mjs'
 // Real project snapshots and dispatch logic, synthetic receipts. No session or model.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -7,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {automaticProject} from '../desktop/automatic.mjs'
 import {projectRoot,scan} from '../tracker/project.mjs'
 
-async function setup(t){
+async function setup(t,{reopen=false}={}){
  const root=await mkdtemp(path.join(tmpdir(),'ir-origin-'))
  t.after(()=>rm(root,{recursive:true,force:true}))
  const write=(name,body)=>writeFile(path.join(root,name+'.py'),body+'\n')
@@ -26,8 +27,8 @@ async function setup(t){
  const reviews=[],runs=[]
  const {worktree}=project
  const mode=automaticProject({checked:{worktree,root,kind:'pytest',entry:'test_old.py',reportPath:'验收助手-pytest.xml'},
-  source:'codex',allowRepair:true,valid:()=>true,refresh,abort:()=>{},emit:()=>{},
-  store:{baseline:async()=>({...report(before),cached:true}),remember:async()=>true},
+  source:'codex',allowRepair:true,memory:reopen,valid:()=>true,refresh,abort:()=>{},emit:()=>{},
+  store:{memories:async()=>[],baseline:async()=>({...report(before),cached:true}),remember:async()=>true},
   run:async rev=>{runs.push(rev);return report(await refresh(),runs.length===1)},
   onReview:item=>reviews.push(item),checkConnection:()=>{const held=gate;gate=null;return held??true}})
  t.after(()=>mode.stop())
@@ -42,8 +43,8 @@ async function setup(t){
  }
  const add=()=>write('test_new','from cost import total\ndef test_new(): assert total(100)==90')
  await mode.begin()
- assert.ok(await event('session','',{taskId:'',sessionSource:'startup'}))
- return {mode,event,submit,probe,origin,hold,add,runs,reviews,write}
+ if(!reopen)assert.ok(await event('session','',{taskId:'',sessionSource:'startup'}))
+ return {worktree,mode,event,submit,probe,origin,hold,add,runs,reviews,write}
 }
 const readOnly='只解释金额，不要改文件。'
 
@@ -147,6 +148,39 @@ test('已核对的发送端文本与会话引文不同会阻止执行，相同�
    assert.equal(response,null)
    assert.equal(f.reviews.at(-1).request.comparison,'changed')
    assert.equal(f.runs.length,0)
+  }
+ }
+})
+
+test('重启后原始正文仍被拒收，必须本次启用比对且同一轮的指纹和完整引文都一致',async t=>{
+ const original='订单刚好一百元时应当优惠十元。'
+ for(const variant of ['same','wrong-session','wrong-task','other-tree','changed','absent','disabled','read']){
+  const f=await setup(t,{reopen:true})
+  const probe=()=>f.event('compare','',{probe:true})
+  assert.equal(await probe(),false)
+  assert.ok(f.mode.setComparison(true))
+  assert.equal(await f.probe(),false)
+  assert.ok(await probe())
+  const text=variant==='read'?'只解释，别改文件。':original
+  const digest=comparisonDigest(variant==='other-tree'?'X':f.worktree,variant==='wrong-session'?'X':'session',
+   variant==='wrong-task'?'X':'order',text)
+  assert.equal(await f.origin(original),false)
+  assert.ok(await f.event('compare',digest,{probe:false}))
+  assert.equal(await f.event('compare',digest,{probe:false}),false)
+  assert.equal(f.runs.length,0)
+  if(variant==='disabled')assert.ok(f.mode.setComparison(false))
+  await f.add()
+  const quote=variant==='absent'?'':'\n【本轮需求】\n'+(variant==='changed'?text+'另一个限定':text)+'\n【需求结束】'
+  const result=await f.submit({text:'验收用例 test_new 满额减免十元'+quote})
+  if(variant==='same'){
+   assert.equal(result.decision,'block')
+   assert.equal(f.runs.length,1)
+   assert.equal(f.reviews.at(-1).request.fingerprint,true)
+   assert.equal(f.reviews.at(-1).request.text,original)
+  }else{
+   assert.equal(result,null)
+   assert.equal(f.runs.length,0,variant)
+   assert.equal(f.reviews.some(x=>x.request?.text),false)
   }
  }
 })

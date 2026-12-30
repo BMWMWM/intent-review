@@ -708,3 +708,112 @@ test('直接接入的回执单次有效，按来源、项目、会话与任务�
   assert.equal(calls,3)
   assert.deepEqual((await tracker.refresh()).events,[])
 })
+
+const compareArgs=['compare','--session','sender','--task','arrival']
+
+test('比对指纹绑定工作树、会话、轮次，仅统一行尾与首尾空白',async()=>{
+  const {comparisonDigest}=await import('./bridge.mjs')
+  const make=(s,t='tree',session='s',task='t')=>comparisonDigest(t,session,task,s)
+  const text='订单 001\n保留「&amp;」'
+  assert.match(make(text),/^[a-f0-9]{64}$/)
+  assert.equal(make(text),make('  订单 001\r\n保留「&amp;」\n'))
+  for(const altered of [text.replace('001','01'),text.replace(' 0','  0'),text.replace('amp;',''),text.replace('amp','AMP'),text.replace('0','０')]){
+    assert.notEqual(make(text),make(altered))
+  }
+  for(const scope of [['other'],['tree','other'],['tree','s','other']])assert.notEqual(make(text),make(text,...scope))
+  assert.notEqual(make(text,'ab','c'),make(text,'a','bc'))
+  assert.throws(()=>make(text,''))
+})
+
+test('比对命令只向已同意的项目发送轮次指纹，不发送正文或刷新项目历史',socketOnly,async t=>{
+  const {comparisonDigest}=await import('./bridge.mjs')
+  const {open,cli,east}=await fixture(t)
+  const text='  本周三跨月结算。\r\n订单编号保留「001」。\n'
+  const project=await projectRoot(east)
+  const digest=comparisonDigest(project.worktree,'sender','arrival',text)
+  const calls=[]
+  let updates=0
+  const tracker=await open({sources:['codex'],feedback:event=>{
+    calls.push(event)
+    return true
+  }},undefined,()=>updates++)
+  const before=updates
+  const result=await cli(compareArgs,text)
+  assert.equal(result.code,0,result.stderr)
+  assert.deepEqual(calls.map(e=>[e.type,e.source,e.worktree,e.sessionId,e.taskId,e.probe,e.text]),[
+    ['compare','codex',project.worktree,'sender','arrival',true,''],
+    ['compare','codex',project.worktree,'sender','arrival',false,digest]
+  ])
+  assert.ok(calls.every(e=>Object.isFrozen(e)))
+  assert.doesNotMatch(JSON.stringify(calls)+result.stdout+result.stderr,/跨月结算|订单编号/)
+  assert.ok(!(result.stdout+result.stderr).includes(digest))
+  assert.equal(updates,before)
+  assert.deepEqual((await tracker.refresh()).events,[])
+  assert.ok(!JSON.stringify(tracker.state).includes(digest))
+})
+
+test('未明确同意比对不能读取输入，敏感或非法正文不能生成发送数据',socketOnly,async t=>{
+  const {open,cli,east,west}=await fixture(t)
+  const calls=[]
+  let accepted=false
+  const tracker=await open({sources:['codex'],feedback:event=>{
+    calls.push(event)
+    return event.probe&&accepted
+  }})
+  const proc=execute(process.execPath,[cliPath,...compareArgs,'--project',east],{timeout:2200})
+  await assert.rejects(proc,e=>e.code===1&&!e.killed)
+  assert.equal(calls.length,1)
+  for(const args of [['compare'],[...compareArgs,'--task','repeat'],[...compareArgs,'--source','claude'],
+    [...compareArgs,'--feedback','stop'],['compare','--session','../path','--task','one']]){
+    assert.equal((await cli(args,'新规')).code,1)
+  }
+  assert.equal(calls.length,1)
+  accepted=true
+  for(const text of ['授权凭据：样例不外发','Bearer ABCDEFGHIJ0123456','用户指定 /tmp/demo','【本轮需求】','\x01',Buffer.from([255]),Buffer.alloc(16385,97)]){
+    const result=await cli(compareArgs,text)
+    assert.equal(result.code,1)
+    assert.doesNotMatch(result.stdout+result.stderr,/样例|Bearer|demo/)
+  }
+  assert.ok(calls.every(e=>e.type==='compare'&&e.probe&&e.text===''))
+  assert.equal((await cli(compareArgs,'这是普通业务描述。')).code,1)
+  assert.equal(calls.at(-1).probe,false)
+  await open({sources:['codex']},west)
+  assert.equal((await cli(compareArgs,'请求同步原文。',west)).code,1)
+  await tracker.setSources(['manual'])
+  assert.equal((await cli(compareArgs,'预约到期。')).code,1)
+})
+
+test('指纹预检与原文预检不可互换，阻止重复请求、越权、撤销及切换后重放',socketOnly,async t=>{
+  const {open,east}=await fixture(t)
+  const project=await projectRoot(east)
+  let calls=0
+  const tracker=await open({sources:['codex','claude','manual'],feedback:()=>{calls++;return true}})
+  const probe={source:'codex',type:'compare',sessionId:'sender',taskId:'arrival',requestId:'32345678-1234-1234-1234-123456789013',probe:true}
+  const body={...probe,probe:false,text:'f'.repeat(64)}
+  assert.equal(await send(project,body),'invalid')
+  assert.equal(await send(project,{...probe,text:'正文'}),'invalid')
+  assert.equal(await send(project,{...probe,requestId:'bad'}),'invalid')
+  assert.equal(await send(project,probe),'ok')
+  assert.equal(await send(project,probe),'invalid')
+  for(const extra of [{type:'origin'},{source:'manual'},{source:'claude'},{stopHookActive:true},{sessionId:'other'},{taskId:'wrong'},
+    {text:'f'.repeat(63)},{text:'E'.repeat(64)},{text:'x'.repeat(64)},{text:'业务原文'},{text:['d'.repeat(64)]},{proposed:'附加字段'}]){
+    assert.equal(await send(project,{...body,...extra}),'invalid')
+  }
+  assert.equal(calls,1)
+  assert.equal(await send(project,body),'ok')
+  assert.equal(await send(project,body),'invalid')
+  assert.equal(await send(project,probe),'invalid')
+  assert.equal(calls,2)
+  const requestId='32345678-1234-1234-1234-123456789015'
+  assert.equal(await send(project,{...probe,type:'origin',requestId}),'ok')
+  assert.equal(await send(project,{...body,requestId}),'invalid')
+  assert.equal(await send(project,{...body,type:'origin',requestId,text:'购入两份。'}),'ok')
+  const ticket='32345678-1234-1234-1234-123456789016'
+  assert.equal(await send(project,{...probe,requestId:ticket}),'ok')
+  await tracker.setSources(['manual'])
+  await tracker.setSources(['codex'])
+  assert.equal(await send(project,{...body,requestId:ticket}),'invalid')
+  assert.equal(await send(project,{...probe,requestId:ticket}),'invalid')
+  assert.equal(calls,5)
+  assert.deepEqual(tracker.state.events,[])
+})

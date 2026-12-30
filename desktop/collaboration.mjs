@@ -9,7 +9,7 @@ import {businessIntent} from './intent.mjs'
 import {randomBytes} from 'node:crypto'
 import {SaxesParser} from 'saxes'
 import {projectRoot,trackedBytes} from '../tracker/project.mjs'
-import {feedbackJSON} from '../tracker/bridge.mjs'
+import {feedbackJSON,comparisonDigest,validOrigin} from '../tracker/bridge.mjs'
 
 const testSource=n=>/(?:^|\/)(?:tests?|__tests__|specs?|src\/test(?:Fixtures)?)(?:\/|$)/i.test(n)||
  /(?:Test(?:s|Case)?\.java|Spec\.[a-z]+|(?:^|\/)test_[^/]+\.py|_test\.py)$/.test(n)
@@ -421,7 +421,8 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
     if(phase==='armed'){
      // Some desktop clients deliver a Stop without a user prompt. A bare
      // status cannot request work. Require new tests AND a matching summary.
-     const candidate=started(e.sessionId)?demand(originalReply,'relay'):null
+     const hashOnly=!!sent?.comparisonDigest
+     const candidate=started(e.sessionId)||hashOnly?demand(originalReply,'relay'):null
      if(sent&&businessIntent(sent.text)==='read'||candidate&&businessIntent(candidate.text)==='read')return null
      const claimed=changesReported(e.text)
      const missing=started(e.sessionId)&&reportsImplementation(e.text)
@@ -430,7 +431,14 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
      if(phase!=='armed')return null
      const changes=diff(baseline.files,state.files)
      if(changes.some(testSource)?!claimed:!missing||!changes.length||!changes.every(n=>implementation(n)&&state.files[n]))return null
-     request=matchOrigin(sent,candidate)
+     if(hashOnly){
+      if(!candidate||!validOrigin(candidate.text)||
+          comparisonDigest(project.worktree,e.sessionId,e.taskId,candidate.text)!==sent.comparisonDigest){
+       inform('review','未取得完整一致的会话引文，已停止本轮。请直接提交需求或重新打开会话。')
+       return null
+      }
+      request={...candidate,origin:'sender',comparison:'same',fingerprint:true}
+     }else request=matchOrigin(sent,candidate)
      if(request?.comparison==='changed'){
       inform('review','发送端原文与会话引文不一致，未运行工程或请求修复。请核实转交时的文字变化。')
       return null

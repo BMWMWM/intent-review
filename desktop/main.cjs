@@ -442,6 +442,17 @@ function initIPC(){
   }
   const mode=plan?.mode
   if(!mode)return {ok:false,error:'未恢复自动验收，请核对设置。'}
+  if(action==='comparison-on'||action==='comparison-off'){
+   const enable=action==='comparison-on'
+   if(enable){
+    const answer=await dialog.showMessageBox(win,{type:'question',title:'本次项目核对',defaultId:1,cancelId:1,noLink:true,
+     message:'核对重启前已打开的 Codex 会话？',
+     detail:'项目　'+watch.root+'\n仅本次打开期间有效。接入发送工具后，助手用绑定项目和轮次的指纹核对本轮引文。匹配成功后才可按本项目原有权限运行独立审查和记忆。指纹本身不能启动测试，不读取历史对话。',
+     buttons:['本次允许核对','取消']})
+    if(answer.response!==0||watch?.identity!==tree||plan?.mode!==mode)return {cancel:true}
+   }
+   return mode.setComparison(enable)?{ok:true}:{ok:false,error:'请等待本轮结束并确认项目已就绪。'}
+  }
   if(action==='memories')return {ok:true,items:mode.history()}
   if(action==='clear-memories'&&!mode.busy()){
    try{if(await mode.clearMemory())return {ok:true}}catch{}
