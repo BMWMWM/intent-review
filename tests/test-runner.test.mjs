@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {link,mkdir,mkdtemp,readFile,readdir,rename,rm,symlink,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {isAbsolute,join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {prepare, run} from '../desktop/test-runner.mjs'
 import {digest, projectRoot, scan} from '../tracker/project.mjs'
@@ -37,6 +37,8 @@ test('只运行选定的本机脚本，支持相对导入、中文特殊路径�
   assert.ok(Object.isFrozen(plan))
   assert.equal(plan.entry,'脚本/--运行 #$() ;.mjs')
   assert.equal(plan.reportPath,report)
+  assert.equal(plan.runtimeLabel,'Node.js '+process.versions.node)
+  assert.equal(plan.runtimePath,process.execPath)
   await assert.rejects(run({...plan}),/授权/)
   await assert.rejects(run(null),/授权/)
   const env = {TEST_RUNNER_PRIVATE:'只保存在宿主',NODE_OPTIONS:'--require=缺失的模块'}
@@ -184,9 +186,111 @@ test('项目内并发互斥，取消、预先取消和超时均能终止测试�
   }
   await assert.rejects(run(other,{signal:control.signal}),/取消/)
   await assert.rejects(run(other,{timeoutMs:250}),/超时/)
+  await assert.rejects(run(other),/授权/)
   await delay(1100)
   await assert.rejects(readFile(f.output))
   const quick = join(f.root,'另一入口.mjs')
   await writeFile(quick,emit())
   assert.equal((await run(await prepare(f.root,quick,report))).ok,true)
 })
+
+const failedXML = '<testsuite><testcase name="导出"><failure/></testcase></testsuite>'
+const python = `
+import os, sys, time
+from pathlib import Path
+from 同目录 import answer
+assert answer == 42 and __name__ == '__main__'
+assert sys.argv == [__file__] and Path(__file__).parent.name == '脚本'
+assert not any(k in os.environ for k in ('TEST_RUNNER_PRIVATE','PYTHONPATH','PYTHONHOME','JAVA_TOOL_OPTIONS','NODE_OPTIONS'))
+if Path('.等待').exists():
+    Path('.开始').touch()
+    time.sleep(30)
+failed = Path('.失败').exists()
+Path('${report}').write_text('${failedXML}' if failed else '${xml}', encoding='utf-8')
+sys.exit(1 if failed else 0)
+`
+const java = `
+import java.nio.file.*;
+public class Verify {
+  public static void main(String[] args) throws Exception {
+    if (args.length != 0) System.exit(5);
+    for (String name : new String[]{"TEST_RUNNER_PRIVATE","PYTHONPATH","JAVA_HOME","JAVA_TOOL_OPTIONS","NODE_OPTIONS"})
+      if (System.getenv(name) != null) System.exit(6);
+    if (Files.exists(Path.of(".等待"))) {
+      Files.writeString(Path.of(".开始"),"");
+      Thread.sleep(30000);
+    }
+    boolean failed = Files.exists(Path.of(".失败"));
+    Files.writeString(Path.of("${report}"),failed?${JSON.stringify(failedXML)}:${JSON.stringify(xml)});
+    System.exit(failed?1:0);
+  }
+}
+`
+
+function isolatedEnv(t,values) {
+  for (const [name,value] of Object.entries(values)) {
+    const old = process.env[name]
+    t.after(()=>{if (old===undefined) delete process.env[name]; else process.env[name]=old})
+    process.env[name]=value
+  }
+}
+
+for (const [ext,src,label] of [['py',python,'Python'],['java',java,'Java']]) {
+  test(label+' 固定运行时执行单文件、保留失败回执并处理入口修改、超时和取消',async t=>{
+    const f = await fixture(t,src,ext)
+    if (ext==='py') await writeFile(join(f.dir,'同目录.py'),'answer=42')
+    const temp = join(f.base,'临时 目录')
+    await mkdir(temp)
+    isolatedEnv(t,{PATH:f.dir,JAVA_HOME:f.dir,PYTHONHOME:f.dir,PYTHONPATH:f.dir,
+      TEST_RUNNER_PRIVATE:'仅在父进程',JAVA_TOOL_OPTIONS:'-XX:NeverUseParentOptions',NODE_OPTIONS:'--invalid',
+      TMPDIR:temp,TEMP:temp,TMP:temp})
+    for (const name of ['python3','java','python.exe','java.exe']) {
+      await writeFile(join(f.dir,name),'不能从项目或搜索路径加载此文件',{mode:0o700})
+    }
+    let plan
+    try { plan = await f.plan() } catch (err) {
+      if (err.code==='RUNTIME_UNAVAILABLE') return t.skip(err.message)
+      throw err
+    }
+    assert.ok(plan.runtimeLabel.startsWith(label+' '),plan.runtimeLabel)
+    assert.ok(isAbsolute(plan.runtimePath)&&!plan.runtimePath.startsWith(f.base))
+    if (ext==='java') assert.ok(parseInt(plan.runtimeLabel.slice(5),10)>=11)
+    else assert.match(plan.runtimeLabel,/^Python 3\./)
+    await assert.rejects(run({...plan,runtimePath:f.file}),/授权/)
+    const first = await run(plan)
+    assert.equal(first.ok,true,first.error)
+    assert.equal(first.report.xml,xml)
+    assert.ok(!(await readdir(f.dir)).includes('__pycache__'))
+    assert.deepEqual(await readdir(temp),[])
+    await writeFile(join(f.root,'.失败'),'')
+    const failed = await run(plan)
+    assert.equal(failed.ok,false)
+    assert.equal(failed.confirmedVersion,true)
+    assert.equal(failed.exitCode,1)
+    assert.equal(failed.report.xml,failedXML)
+    await writeFile(f.file,src+'\n')
+    await assert.rejects(run(plan),/授权/)
+    await writeFile(f.file,src)
+    await assert.rejects(run(plan),/授权/)
+
+    await rm(f.output)
+    await writeFile(join(f.root,'.等待'),'')
+    const slow = await f.plan()
+    await assert.rejects(run(slow,{timeoutMs:200}),/超时/)
+    await assert.rejects(run(slow),/授权/)
+    assert.deepEqual(await readdir(temp),[])
+    await rm(join(f.root,'.开始'),{force:true})
+    const cancellable = await f.plan(),control = new AbortController()
+    const pending = assert.rejects(run(cancellable,{signal:control.signal}),/取消/)
+    try {
+      for (let i=0;i<500&&!(await readdir(f.root)).includes('.开始');i++) await delay(20)
+      assert.ok((await readdir(f.root)).includes('.开始'))
+    } finally {
+      control.abort()
+      await pending
+    }
+    await assert.rejects(run(cancellable),/授权/)
+    await assert.rejects(readFile(f.output),{code:'ENOENT'})
+    assert.deepEqual(await readdir(temp),[])
+  })
+}

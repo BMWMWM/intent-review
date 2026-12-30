@@ -7,6 +7,7 @@ import Module from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { digest, projectRoot, relativeName, reportFile, scan, testEntry } from '../tracker/project.mjs'
+import { launchSource, runtimeFor, runtimeUnchanged } from './runtime.mjs'
 
 const plans = new WeakMap()
 const active = new Set()
@@ -34,8 +35,16 @@ export async function prepare(root, entryPath, reportPath) {
     const name = relativeName(project,reportPath)
     const hash = digest(await testEntry(project,entry))
     await baseline(project,name,()=>{})
-    const plan = Object.freeze({root:project.root,worktree:project.worktree,entry,reportPath:name,hash})
-    plans.set(plan,project)
+    const runtime = await runtimeFor(project.root,entry,name)
+    if (!runtime) {
+      const name = /\.py$/i.test(entry)?'Python 3':'JDK 11 或更高版本'
+      const err = new RunnerError('未在受支持的本机安装目录找到 '+name+'，请检查安装后重试。')
+      err.code = 'RUNTIME_UNAVAILABLE'
+      throw err
+    }
+    const plan = Object.freeze({root:project.root,worktree:project.worktree,entry,reportPath:name,hash,
+      runtimeLabel:runtime.label,runtimePath:runtime.file})
+    plans.set(plan,{project,runtime})
     return plan
   } catch (err) {
     if (err instanceof RunnerError) throw err
@@ -77,40 +86,65 @@ function terminate(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
   if (windows) {
     const command = path.join(process.env.SystemRoot || 'C:\\Windows','System32','taskkill.exe')
-    execFile(command,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:3000},
+    execFile(command,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:3000,env:{NODE_V8_COVERAGE:''}},
       err => { if (err) child.kill('SIGKILL') })
   } else {
     try { process.kill(-child.pid,'SIGKILL') } catch { child.kill('SIGKILL') }
   }
 }
 
-function execute(plan, previous, signal) {
+function execute(plan, previous, signal, bytes) {
+  const {runtime,project} = plans.get(plan)
+  const file = path.join(plan.root,plan.entry)
+  if (runtime.kind!=='node') {
+    return launchSource(runtime,file,bytes,async options=>{
+      signal.throwIfAborted()
+      if (await baseline(project,plan.reportPath,()=>signal.throwIfAborted())!==previous) {
+        fail('准备运行时报告已变化，请重新核对。')
+      }
+      if (!await runtimeUnchanged(runtime)) {
+        plans.delete(plan)
+        fail('本机运行环境已变化，请重新授权。')
+      }
+      signal.throwIfAborted()
+      return start(plan,signal,options)
+    })
+  }
   // Never inherit NODE_OPTIONS, user PATH, credentials or coverage output.
   const env = {ELECTRON_RUN_AS_NODE:'1',NODE_V8_COVERAGE:''}
-  const args = ['--',path.join(plan.root,plan.entry)]
-  const stdio = ['ignore','ignore','ignore']
+  const args = ['--',file]
   const verify = process.versions.electron || process.allowedNodeEnvironmentFlags.has('--import')
   if (verify) {
     const {worktree,hash,reportPath} = plan
     env.INTENT_REVIEW_RUN = JSON.stringify({worktree,hash,reportPath,previous})
     args.unshift('--import',import.meta.url)
-    stdio.push('pipe')
   }
+  return start(plan,signal,{args,env,verify})
+}
+
+function start(plan,signal,{args,env,verify,input}) {
+  const stdio = [input?'pipe':'ignore','ignore','ignore']
+  if (verify) stdio.push('pipe')
   return new Promise((resolve,reject)=>{
-    const child = spawn(process.execPath,args,{
+    const child = spawn(plan.runtimePath,args,{
       cwd:plan.root,env,stdio,shell:false,windowsHide:true,detached:!windows
     })
     let ready = !verify
     child.stdio[3]?.once('data',chunk=>{ready = chunk.toString() === '1'})
     const cancel = () => terminate(child)
     signal.addEventListener('abort',cancel,{once:true})
+    let inputFailed = false
+    if (input) {
+      child.stdin.on('error',()=>{inputFailed=true;cancel()})
+      child.stdin.end(input)
+    }
     child.once('error',()=>{
       signal.removeEventListener('abort',cancel)
       reject(new RunnerError('无法启动本机测试，请检查运行环境。'))
     })
     child.once('close',code=>{
       signal.removeEventListener('abort',cancel)
-      if (!ready && !signal.aborted) {
+      if ((!ready || inputFailed) && !signal.aborted) {
         plans.delete(plan)
         return reject(new RunnerError('启动时未能核对项目、脚本或报告，请重新选择并授权。'))
       }
@@ -120,13 +154,14 @@ function execute(plan, previous, signal) {
 }
 
 export async function run(plan,{signal,timeoutMs=120000}={}) {
-  const project = plans.get(plan)
-  if (!project) changed()
+  const context = plans.get(plan)
+  if (!context) changed()
+  const {project,runtime} = context
   const {worktree,entry,hash,reportPath} = plan
   if (active.has(worktree)) fail('该项目已有测试正在运行。')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('测试超时时间无效。')
   const control = new AbortController()
-  const cancel = () => control.abort()
+  const cancel = () => { plans.delete(plan); control.abort() }
   const guard = () => {
     if (signal?.aborted) fail('已取消本次测试。')
     if (control.signal.aborted) fail('测试超时，已停止本次运行。')
@@ -135,7 +170,10 @@ export async function run(plan,{signal,timeoutMs=120000}={}) {
   const checkEntry = async () => {
     try {
       const current = await projectRoot(project.original)
-      if (current.worktree !== worktree || digest(await testEntry(project,entry,guard)) !== hash) changed()
+      if (current.worktree !== worktree || !await runtimeUnchanged(runtime)) changed()
+      const bytes = await testEntry(project,entry,guard)
+      if (digest(bytes) !== hash) changed()
+      return bytes
     } catch {
       guard()
       plans.delete(plan)
@@ -151,10 +189,10 @@ export async function run(plan,{signal,timeoutMs=120000}={}) {
     const before = await snapshot()
     if (!before.complete || before.files[entry] !== hash) fail('未能完整核对项目和测试入口，本次没有运行。')
     const previous = await baseline(project,reportPath,guard)
-    await checkEntry()
+    const bytes = await checkEntry()
     guard()
     const start = Date.now()
-    const exitCode = await execute(plan,previous,control.signal)
+    const exitCode = await execute(plan,previous,control.signal,bytes)
     guard()
     const end = Date.now()
     let report = null

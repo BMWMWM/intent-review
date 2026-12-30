@@ -102,7 +102,7 @@ async function content(project, name, max, guard, metadata = false, cache, budge
 
 export async function testEntry(project, target, guard = () => {}) {
   const name = relativeName(project, target)
-  if (!/\.[cm]?js$/i.test(name)) deny()
+  if (!/\.(?:[cm]?js|py|java)$/i.test(name)) deny()
   return (await content(project, name, 2 * MiB, guard)).bytes
 }
 
