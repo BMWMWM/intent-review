@@ -1,6 +1,6 @@
 {
  "name": "intent-review",
- "version": "0.1.0",
+ "version": "0.2.0",
  "private": true,
  "description": "独立本地的编程验收助手与改稿校对助手",
  "type": "module",
