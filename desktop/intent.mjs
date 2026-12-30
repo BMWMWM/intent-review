@@ -5,15 +5,16 @@ const cancel = /^(?:请|麻烦)?(?:先|暂时)?(?:暂停|停下|停止|取消|�
 // Only forbid an editing verb when it targets development artifacts or is
 // a standalone instruction. "不要把备注改成空字符串" describes business behavior.
 const noEdits = [
-  /只读|仅供参考|不改任何东西|不做任何操作|(?:先|暂时)?(?:别|不要|不必|不)动手|没(?:有)?(?:要求|让)你(?:改|开发|运行|修复|动|写)|禁止操作|暂停执行|暂不实施|暂不落地|只看不改|禁止写入文件/,
-  /(?:不要|不用|请勿|不许|不准|不需|无需|不能|不必|不允许|禁止|暂缓|暂不|勿|别|不)(?:再|去|先|继续|实际|直接|自行|自动|手动|做|进行|任何|具体|真的|帮我){0,5}(?:改动?|修改|更改|变更|动|碰|写入|写|编辑|重写|调整|创建|删除|新增|添加|补充?|加|生成|引入|应用|执行|跑|运行|启动|修复|修正|提交|重构|优化)[^。,.!?;]{0,14}(?:代码|源码|源文件|文件|实现|测试|断言|单测|用例|脚本|配置|工程|项目|命令|构建|补丁|程序|pytest|maven|gradle|npm|\.(?:[cm]?[jt]sx?|java|py|go|rs|kt))/i,
+  /(?:不要|不用|请勿|不许|不准|不需|无需|不能|不必|不允许|禁止|不得|暂缓|暂不|勿|别|不)(?:再|去|先|继续|实际|直接|自行|自动|做|进行|任何|对|作出|作|有){0,6}(?:代码|源码|文件|仓库|项目|工程|工作区|工作树|脚本|测试|用例|配置)(?:的|做|进行|作出|任何){0,4}(?:变更|修改|更改|编辑|改动|写入|调整|删除|添加|执行|运行|变动)/,
+  /只读|仅供参考|不改任何东西|不做任何操作|(?:先|暂时)?(?:别|不要|不必|不)动手|没(?:有)?(?:要求|让)你(?:改|开发|运行|修复|动|写)|禁止操作|(?:不要|不许|勿|禁止|不允许|不得|别|不)(?:实际|直接|自动)?落盘|暂停执行|暂不实施|暂不落地|只看不改|禁止写入文件/,
+  /(?:不要|不用|请勿|不许|不准|不需|无需|不能|不必|不允许|禁止|不得|暂缓|暂不|勿|别|不)(?:再|去|先|继续|实际|直接|自行|自动|手动|做|进行|任何|具体|真的|帮我){0,5}(?:改动?|修改|更改|变更|动|碰|写入|写|编辑|重写|调整|创建|删除|新增|添加|补充?|加|生成|引入|应用|执行|跑|运行|启动|修复|修正|提交|重构|优化)[^。,.!?;]{0,14}(?:代码|源码|源文件|文件|仓库|工作区|工作树|实现|测试|断言|单测|用例|脚本|配置|工程|项目|命令|构建|补丁|程序|pytest|maven|gradle|npm|\.(?:[cm]?[jt]sx?|java|py|go|rs|kt))/i,
   /(?:不要|不用|不许|禁止|请勿|不准|不允许|无需|不需要|不必|别|不)(?:再|继续|先|实际|直接|自行|任何|做|进行){0,5}(?:修复|改动?|修改|动|改写|开发|重构|更改|执行|编辑|操作|实现|落地|写代码|跑|测试|运行|验收|补测)(?=任何|和|或|与|也|就|了|哈|哦|啊|吧|先|[.,!;。?、]|$)/,
   /(?:^|[。,.!?;])(?:先|请|暂时|这次|现在){0,3}(?:不要|不许|不允许|禁止|勿|别|不)(?:写入|修复|运行|执行|测试|补测|验收)/,
   /(?:代码|源码|文件|测试|断言|脚本|实现)(?:先|暂时)?(?:不用|不要|别|不必|不许|无需|暂不|不)(?:动|改|变|调整|运行|执行|写|跑)|(?:代码|源码|文件|测试|断言)(?:保持|维持)(?:原样|不变|现状)/,
 ]
 const noEditsEn = [
   /\bread[ -]?only\b|\bno (?:more |new |code |file |test )*(?:changes?|edits?|tests?|testing|coding|execution|implementation|patches|modifications?)\b/i,
-  /\b(?:do not|don['’]?t|must not|mustn['’]?t|never|no need to|without|avoid|not allowed to)\s+[^,.;\n]{0,60}\b(?:files?|code|source|repo|worktree|tests?|assertions?|scripts?|implementation|config|anything|commands?|build|pytest|maven|gradle|npm|changes?|edits?)\b/i,
+  /\b(?:do not|don['’]?t|must not|mustn['’]?t|never|no need to|without|avoid|not allowed to)\s+[^,.;\n]{0,60}\b(?:files?|code|source|repo|repository|workspace|working tree|worktree|tests?|assertions?|scripts?|implementation|config|anything|commands?|build|pytest|maven|gradle|npm|changes?|edits?)\b/i,
   /\b(?:do not|don['’]?t|never|without)\s+(?:edit|modify|change|implement|fix|execute|run|write|test|code)\b(?=[,.!;?]|$|\s+(?:yet|anything|or|and)\b)/i,
 ]
 const discuss = [

@@ -307,7 +307,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
     return null
    }
    if(automatic){
-    if(!['armed','writing'].includes(phase)||e.stopHookActive&&!nudge||nudge&&!e.stopHookActive&&task===e.taskId)return null
+    if(!['armed','writing'].includes(phase)||Boolean(e.stopHookActive)!==nudge)return null
     if(phase==='armed'){
      // Some desktop clients deliver a Stop without a user prompt. A bare
      // status cannot request work. Require new tests AND a matching summary.
