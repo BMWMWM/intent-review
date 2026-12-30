@@ -217,7 +217,12 @@ test('只在标准 Java 工程输出中识别词法测试报告，敏感名称�
  assert.deepEqual((await end()).names,['词法分隔'])
  const {projectRoot,relativeName}=await import('../tracker/project.mjs')
  const p=await projectRoot(f.root)
- for(const path of ['token.xml','TEST-org.example.TokenMatchersTest.xml','src/main/java/AccessToken.java','target/surefire-reports/TEST-org.secret.TokenTest.xml','password/target/surefire-reports/TEST-TokenTest.xml','token/Token.java']){
+ for(const type of ['StringTokenizer','StrTokenizer','RegexTokenizer','CharSequenceTokenizer']){
+  for(const path of ['src/main/java/org/example/'+type+'.java','src/test/java/org/example/'+type+'Test.java','target/surefire-reports/TEST-org.example.'+type+'Test.xml','build/test-results/test/TEST-org.example.'+type+'Test.xml']){
+   assert.equal(relativeName(p,path),path)
+  }
+ }
+ for(const path of ['src/main/java/AccessStringTokenizer.java','target/surefire-reports/TEST-org.example.SecretStrTokenizerTest.xml','src/main/java/secret/StringTokenizer.java','StringTokenizer.java','token.xml','TEST-org.example.TokenMatchersTest.xml','src/main/java/AccessToken.java','target/surefire-reports/TEST-org.secret.TokenTest.xml','password/target/surefire-reports/TEST-TokenTest.xml','token/Token.java']){
   assert.throws(()=>relativeName(p,path))
  }
 })

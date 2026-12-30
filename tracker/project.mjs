@@ -18,7 +18,7 @@ const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 // tokens or any other sensitive component of the same path.
 function sensitive(p) {
   const parts=p.split('/')
-  const lexical=/^Token(?:s|izer|izers|Stream|Reader|Writer|Matcher|Matchers|Parser|Type|Manager)?(?:Test|Tests)?$/
+  const lexical=/^(?:Token(?:s|izer|izers|Stream|Reader|Writer|Matcher|Matchers|Parser|Type|Manager)?|(?:Str|String|Regex|CharSequence)Tokenizer)(?:Test|Tests)?$/
   const file=parts.at(-1)
   const java=/(?:^|\/)src\/(?:main|test)\/java\/(?:[\w$]+\/)*[\w$]+\.java$/.test(p)
   const report=/(?:^|\/)(?:target\/surefire-reports|build\/test-results\/test)\/TEST-(?:[\w$]+\.)*[\w$]+\.xml$/.test(p)
