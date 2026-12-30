@@ -42,7 +42,21 @@ let win,tray,quitting=false,selectionWorker=null,tracker=null,epoch=0,watch=null
 let insight=null
 let activeModel=null,activeList=null,plan=null,execution=null,runnerBusy=false,grantVersion=0
 const reviewStore=code?require('./archive.cjs').archive(app.getPath('userData')):null
+let review=null
+const cleanups=new Set()
+function stopReview(reason){
+ review?.stop(reason)
+ review=null
+}
+function releaseCache(){
+ if(!plan?.checked?.kind)return
+ const item=plan.checked
+ const promise=importFile('desktop/framework.mjs').then(m=>m.revokeFramework(item)).catch(()=>{}).finally(()=>cleanups.delete(promise))
+ cleanups.add(promise)
+}
 function revokeRunner(){
+ stopReview('运行授权已撤销，协作已停止。')
+ releaseCache()
  grantVersion++
  plan=null
  execution?.abort()
@@ -153,9 +167,10 @@ async function connect(){
     revokeRunner()
     send('control','runner-off')
    }
+   review?.observe(s)
    send('state',{...s,sources:[...watch.sources],watchReports:[...watch.reports],savedReview:restored})
    restored=undefined
-  },{reports,sources,intervalMs:3500,signal:control.signal})
+  },{reports,sources,intervalMs:3500,signal:control.signal,feedback:e=>review?.feedback(e)})
   if(mine!==epoch){t.close();return}
   tracker=t
  }catch(e){if(mine!==epoch)return;drop();send('control','连接失败');throw e}
@@ -180,6 +195,7 @@ function cliCommand(){
 }
 async function setSources(list){
  const mine=epoch,old=watch.sources
+ if(review&&!old.every(s=>list.includes(s)))stopReview("接收来源已变更，本轮已停止。")
  watch.sources=[...new Set(list)]
  try{await tracker.setSources(watch.sources)}catch(e){if(mine===epoch)watch.sources=old;throw e}
 }
@@ -193,6 +209,40 @@ async function getService(){
   confirm:async options=>(await dialog.showMessageBox(win,options)).response===0})
  return service
 }
+async function runChecks(tree,revision,automatic,owner=null){
+   if(review?.active()&&owner!==review||owner&&owner!==review)return {ok:false,error:'本轮由协作验收统一调度。'}
+   const saved=plan,mine=epoch
+   if(!saved||!tracker||!watch||watch.identity!==tree||execution||runnerBusy||watch.paused||
+      saved.checked.reportPath!==watch.reports[0]||(automatic&&!saved.automatic))return {ok:false,error:'请确认项目、报告与测试授权。'}
+   const controller=new AbortController()
+   execution=controller
+   try{
+    const {run}=await importFile('desktop/test-runner.mjs')
+    const current=await tracker.refresh()
+    if(mine!==epoch||saved!==plan||controller.signal.aborted)return {cancel:true}
+    if(!current?.complete||current.snapshot!==revision)return {ok:false,error:'运行前项目已变化，等待稳定后再试。'}
+    if(automatic){
+      const now=Date.now()
+      saved.triggers=saved.triggers.filter(t=>now-t<60000)
+      if((!saved.smart&&saved.lastAuto===revision)||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
+      saved.triggers.push(now)
+    }
+    saved.lastAuto=revision
+    const execute=saved.checked.kind?(await importFile('desktop/framework.mjs')).runFramework:run
+    const cold=!!saved.checked.kind&&!saved.started&&!owner
+    saved.started=true;saved.last=null
+    const result=await execute(saved.checked,{signal:controller.signal,timeoutMs:cold?300000:120000})
+    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
+    await tracker.refresh()
+    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
+    if(saved.checked.kind)saved.last=result
+    return result
+   }catch(error){
+    if(controller.signal.aborted||mine!==epoch||saved!==plan)return {cancel:true}
+    revokeRunner()
+    return {ok:false,revoked:true,error:['FRAMEWORK_ERROR','REPORT_CONFLICT'].includes(error?.code)?error.message:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
+   }finally{if(execution===controller)execution=null}
+ }
 function initIPC(){
  handle('settings',settings)
  handle('configure',v=>{
@@ -325,7 +375,7 @@ function initIPC(){
    if(!same()||checked.worktree!==tree)return {cancel:true}
    const approval=await dialog.showMessageBox(win,{type:'warning',title:'授权工程测试',defaultId:1,cancelId:1,noLink:true,
     message:'允许本次会话运行 '+labels[kind]+' 工程测试？',
-    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。每次最多两分钟。\n\n暂停、切换项目、退出或发现构建配置变化时停止授权。`,
+    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n暂停、切换项目、退出或发现构建配置变化时停止授权。`,
     buttons:['允许工程测试','取消']})
    if(approval.response!==0||!same())return {cancel:true}
    const state=await tracker.refresh()
@@ -334,6 +384,7 @@ function initIPC(){
    watch.reports=[checked.reportPath]
    try{await tracker.setReports(watch.reports,{expectNew:true})}catch(err){if(same())watch.reports=old;throw err}
    if(!same())return {cancel:true}
+   stopReview();releaseCache()
    plan={checked,automatic:true,smart:true,lastAuto:'',triggers:[]}
    return {ok:true,entry:checked.entry,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,automatic:true,smart:true,kind}
   }catch(e){
@@ -401,6 +452,7 @@ function initIPC(){
      try{await tracker.setReports(watch.reports,{expectNew:true})}catch(e){if(same())watch.reports=old;throw e}
      if(!same()||execution)return {cancel:true}
     }
+    stopReview();releaseCache()
     plan={checked,automatic:auto,smart,lastAuto:'',triggers:[]}
     return {ok:true,entry:checked.entry,report,runtimeLabel:checked.runtimeLabel,automatic:auto,smart}
    }catch(error){return {ok:false,error:error?.code==='RUNTIME_UNAVAILABLE'?error.message:'不能使用此入口或报告，请核对项目路径、文件格式和是否重名。'}}
@@ -412,36 +464,55 @@ function initIPC(){
    revokeRunner()
    return {ok:true}
  })
- handle('run-checks',async(tree,revision,automatic)=>{
-   const saved=plan,mine=epoch
-   if(!saved||!tracker||!watch||watch.identity!==tree||execution||runnerBusy||watch.paused||
-      saved.checked.reportPath!==watch.reports[0]||(automatic&&!saved.automatic))return {ok:false,error:'请确认项目、报告与测试授权。'}
-   const controller=new AbortController()
-   execution=controller
-   try{
-    const {run}=await importFile('desktop/test-runner.mjs')
-    const current=await tracker.refresh()
-    if(mine!==epoch||saved!==plan||controller.signal.aborted)return {cancel:true}
-    if(!current?.complete||current.snapshot!==revision)return {ok:false,error:'运行前项目已变化，等待稳定后再试。'}
-    if(automatic){
-      const now=Date.now()
-      saved.triggers=saved.triggers.filter(t=>now-t<60000)
-      if((!saved.smart&&saved.lastAuto===revision)||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
-      saved.triggers.push(now)
-    }
-    saved.lastAuto=revision
-    const execute=saved.checked.kind?(await importFile('desktop/framework.mjs')).runFramework:run
-    const result=await execute(saved.checked,{signal:controller.signal})
-    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
-    await tracker.refresh()
-    if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
-    return result
-   }catch(error){
-    if(controller.signal.aborted||mine!==epoch||saved!==plan)return {cancel:true}
-    revokeRunner()
-    return {ok:false,revoked:true,error:['FRAMEWORK_ERROR','REPORT_CONFLICT'].includes(error?.code)?error.message:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
-   }finally{if(execution===controller)execution=null}
+ handle('run-checks',(tree,revision,automatic)=>runChecks(tree,revision,automatic))
+ handle('open-review',async(tree,source,allowRepair)=>{
+  const selected=plan,mine=epoch
+  if(!['codex','claude'].includes(source)||!selected?.checked.kind||!tracker||!watch||tree!==watch.identity||
+    !watch.sources.includes(source)||execution||runnerBusy||watch.paused||review?.active())
+   return {ok:false,error:'请先接入目标工具并完成一次工程测试。'}
+  if(!selected.last?.ok||!selected.last?.confirmedVersion||selected.last.snapshot!==tracker.state?.snapshot)
+   return {ok:false,error:'请先完成当前版本的整套测试，解决已有失败后再开启协作。'}
+  const valid=()=>mine===epoch&&plan===selected&&!quitting&&watch?.identity===tree&&!watch.paused&&watch.sources.includes(source)
+  runnerBusy=true
+  try{
+   const {createReview,suiteOf}=await importFile('desktop/collaboration.mjs')
+   const summary=suiteOf(selected.last).counts
+   const current=await (await getService()).list(tree)
+   const item=current.values?.find(it=>it.source===source)
+   if(!valid()||!item?.feedbackReady||item.state!=='ready')return {ok:false,error:'请在接入工具中更新本项目的通知配置，并在客户端审核。'}
+   const client=source==='codex'?'Codex':'Claude Code'
+   const repair=allowRepair===true
+   const answer=await dialog.showMessageBox(win,{type:'warning',title:'本轮 AI 协作',defaultId:1,cancelId:1,noLink:true,
+    message:repair?'允许原会话补测并尝试修复一次？':'允许原会话补测并提交验收？',
+    detail:`项目　${watch.root}\n开发工具　${client}\n已授权环境　${selected.checked.runtimeLabel}\n原有用例　${summary.total} 项，跳过 ${summary.skipped} 项\n\n助手会引导本项目的下一次开发请求阅读业务逻辑并新增测试，也可使用本轮专用说明。提交时自动运行工程测试。${repair?'新增用例失败时，向同一会话返回失败数量和用例短名，请它只改业务实现一次，再独立复验。':'仅记录结果，不请求修复。'}\n\n不传递原始日志。原工具仍按自己的权限执行，可能修改项目。请确保只有目标会话在开发。仅限一轮，20 分钟内有效，可随时停止。`,
+    buttons:[repair?'允许一次修复':'允许补测','取消']})
+   if(answer.response!==0||!valid())return {cancel:true}
+   const state=await tracker.refresh()
+   if(!valid()||state?.snapshot!==selected.last.snapshot||!state.complete)return {ok:false,error:'工程已变化，请先复验。'}
+   let currentReview
+   currentReview=await createReview({baseline:selected.last,source,allowRepair:repair,root:watch.root,
+    valid,refresh:()=>tracker?.refresh(),
+    run:revision=>runChecks(tree,revision,true,currentReview),
+    notify:data=>{
+     if(review!==currentReview)return
+     send('review',{...data,tree,tag:currentReview.tag})
+     if(!currentReview.active()){
+      if(data.phase==='stopped')execution?.abort()
+      review=null
+     }
+    }})
+   if(!valid()){currentReview.stop();return {cancel:true}}
+   review=currentReview
+   return {ok:true,source,repair,guidance:review.guidance,marker:review.marker,tag:review.tag,total:summary.total,skipped:summary.skipped}
+  }catch{return {ok:false,error:'未能核对工程、测试和接入配置，请刷新项目后重试。'}}
+  finally{runnerBusy=false}
  })
+ handle('close-review',tree=>{
+  if(tree!==watch?.identity)return {ok:false}
+  stopReview()
+  return {ok:true}
+ })
+
  handle('connections',async tree=>isMac?(await getService()).list(tree):{ok:false,error:'此系统请使用本地报告。'})
  handle('change-connection',async request=>isMac?(await getService()).change(request):{ok:false,error:'此系统请使用本地报告。'})
  handle('sources',async list=>{
@@ -495,7 +566,14 @@ async function boot(){
  app.on('activate',show)
  await win.loadURL(entry)
 }
-app.on('before-quit',()=>{quitting=true;drop();activeList?.abort()})
+app.on('before-quit',e=>{
+ if(quitting)return
+ quitting=true;drop();activeList?.abort()
+ if(cleanups.size){
+  e.preventDefault()
+  Promise.allSettled([...cleanups]).finally(()=>app.quit())
+ }
+})
 app.on('will-quit',()=>globalShortcut.unregisterAll())
 boot().catch(()=>{console.error('桌面程序启动失败，请检查包内资源或权限。');app.exit(1)})
 

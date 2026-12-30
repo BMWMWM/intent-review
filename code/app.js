@@ -47,6 +47,7 @@ async function copy(s){
  }catch{modal('手动复制',`<textarea readonly rows="7" aria-label="复制内容">${safe(s)}</textarea>`);$('#panel textarea').select()}
 }
 function reset(){
+ relay=null
  conversation=false
  clearAuto();turns.clear();retention=false;hasPrior=false;lastSaved='';savingError=''
  arrivals.clear();plans=[]
@@ -113,9 +114,14 @@ function applyEvent(e){
   }catch{push('报告无法解析','保留原验收结论，请检查报告结构。')}
  }else if(e.type==='prompt'){
   const orig=String(e.text||'')
+  if(/^【验收助手反馈 [A-Z0-9]+】/.test(orig))return
   if(orig){
    // Only direct, current user submissions may enter the opt-in workflow.
-   if(conversation&&e.source!=='manual')addClear(orig,src)
+   if(relayActive()&&e.source===relay.source){
+    push(src+' · 协作任务',orig.replace(relay.guidance,'').trim()||'收到本轮协作说明。','instruction',e.at)
+    return
+   }
+   if(conversation&&!relayActive()&&e.source!=='manual')addClear(orig,src)
    for(const old of events)if(old.prompt?.proposalKey===turnKey(e))old.prompt=null
    const parsed=analyzePrompt(orig,requirements)
    const previous=events.find(x=>x.prompt?.raw===orig)
@@ -212,6 +218,8 @@ function loadReview(saved){
  }
 }
 function clearAuto(){
+ approvedBase=null
+ if(relayActive())relay=null
  clearTimeout(recheckTimer);recheckTimer=null
  round++;permit=null;executing=false;lastRun='';pendingReason='';timeoutWarning=false;runText='';deferred=false
 }
@@ -234,6 +242,7 @@ function currentStatus(){
  return '开启对话验收，自动整理要求、生成用例并复验。'
 }
 function scheduleUpdates(changed,ended,newPrompt,newItems=false){
+ if(relayActive())return
  if(!permit?.automatic||paused||!project?.complete||(!permit.kind&&!readyForRun().length))return
  const added=!!(permit.smart&&newItems)
  if(executing){if(changed||added)deferred=true;return}
@@ -258,8 +267,9 @@ function scheduleUpdates(changed,ended,newPrompt,newItems=false){
  refreshRunStatus()
 }
 async function executeChecks(automatic=false){
- if(executing||!permit||!project||paused)return
+ if(executing||!permit||!project||paused||relayActive())return
  const set=autoRows(),rev=project.snapshot,tree=project.worktree
+ approvedBase=null
  const unbound=permit.smart?requirements.filter(needsMatch):[]
  if((!permit.kind&&!set.length&&!unbound.length)||!project.complete){runText='请先关联当前报告的用例，并确认项目快照完整。';draw();return}
  clearTimeout(recheckTimer);recheckTimer=null;executing=true;deferred=false
@@ -315,6 +325,7 @@ async function executeChecks(automatic=false){
   const issues=report.cases.filter(c=>['执行错误','未通过'].includes(c.state)).length
   runText=`${stamp(outcome.at)} · ${verified.length} 项已验证，${failed.length} 项未通过${unmatched.length?'，'+unmatched.length+' 项未匹配':''}${issues>failed.length?'。报告还有其他失败，请查看明细。':''}`
   if(permit?.kind){
+   if(outcome.ok&&outcome.exitCode===0&&!issues)approvedBase=outcome.snapshot
    const skipped=report.cases.filter(c=>c.state==='已跳过'||c.state==='待确认').length
    const yes=report.cases.filter(c=>c.state==='无失败标记').length
    runText=frameworks[permit.kind]+' · 共 '+report.cases.length+' 项，'+yes+' 项通过，'+issues+' 项失败'+(skipped?'，'+skipped+' 项跳过或待核对':'')+(plans.length||unmatched.length?'。关联要求已验证 '+verified.length+' 项。':'。请在测试报告查看明细。')
@@ -493,7 +504,7 @@ async function inspectProject(){
   finally{batchBusy=false}
  }})
 }
-const frameworkPath=kind=>'验收助手-'+kind+'.xml'
+const frameworkPath=kind=>(kind==='maven'?'target/':'')+'验收助手-'+kind+'.xml'
 function frameworkPanel(preferred,files=[],entries=[]){
  if(!project||paused||executing)return
  const choices=detectFrameworks(project.files)
@@ -542,8 +553,104 @@ function frameworkPanel(preferred,files=[],entries=[]){
  $('[data-act=pickToolDir]').onclick=()=>launch('directory')
  $('[data-act=pickTool]').onclick=()=>launch('file')
 }
+// AI work is delegated to the editor already running in this workspace.
+// Only a complete local suite receipt updates the checklist.
+let relay=null,approvedBase=null
+const relayTitles={armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
+const relayActive=()=>relay&&['armed','writing','testing','repair','retesting'].includes(relay.phase)
+const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
+function relayBar(){
+ if(!relay||!project||paused)return ''
+ const active=relayActive()
+ const order=['armed','writing','testing','repair','retesting']
+ const step=order.indexOf(relay.phase)
+ const done=relay.phase==='complete'
+ const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
+ return `<section class="relayBar"><div class="row">
+ <div class="fill"><h3>${safe(names[relay.source])} · ${safe(relayTitles[relay.phase])}</h3>${details}</div>
+ <div class="actions">${active?(relay.phase==='armed'?btn('relayInfo','查看本轮说明','copy','soft tiny'):'')+btn('relayOff','停止协作','pause','danger tiny'):btn('relayHide','收起','','tiny link')}</div></div>
+ <ol class="relaySteps">${['接收任务','分析与补测','工程测试','反馈修复','复验'].map((t,i)=>{
+   const used=i<3||relay.repairRequested
+   const state=done&&used||active&&i<step?'done':active&&i===step?'now':''
+   return `<li class="${state}"><b>${i+1}</b>${t}${done&&!used?' · 无需':''}</li>`
+ }).join('')}</ol></section>`
+}
+function relayInfo(){
+ if(!relayActive())return
+ modal('本轮协作说明',`<p>回到 ${safe(names[relay.source])} 的同一项目，正常提出开发或验收要求。助手只等本轮补测提交。没有收到项目指令时，可把下面这段说明和业务要求一起发送。</p>
+ <div class="inset"><b>${safe(relay.marker)}</b><small>本轮有效，过期后需重新开启。</small></div>
+ <textarea readonly rows="6" aria-label="本轮协作说明">${safe(relay.guidance)}</textarea>
+ <div class="actions formActions">${btn('cancel','返回清单')}${btn('relayCopy','复制本轮说明','copy','primary')}</div>`)
+}
+function relayPanel(){
+ if(!project||paused||executing||batchBusy)return
+ if(relayActive())return relayInfo()
+ const sources=relaySources()
+ const entry=permit?.kind&&project.complete&&approvedBase===project.snapshot&&!recheckTimer
+ const eligible=sources.length&&entry
+ modal('AI 协作验收',`<div class="inset"><b>让当前编程工具补测，助手独立验收</b>
+ <p>先用现有工程测试确认基准。下一次开发任务中，让原会话阅读源码和业务约定、补写缺失测试。助手收到提交后自动运行整个工程。</p></div>
+ <div class="relayOpt"><strong>1　选择开发工具</strong>
+ ${sources.length?'<p>只处理这个项目的一次协作。切换项目或退出后授权失效。</p>'+sources.map((key,i)=>`<label><input type="radio" name="relaySource" value="${key}" ${i?'':'checked'}> ${names[key]}</label>`).join(''):'<p>先接入 Codex 或 Claude Code，在客户端审核新版通知配置。其他工具可用对话验收或复制补验清单。</p>'+btn('sources','接入工具','plug','soft')}</div>
+ <div class="relayOpt"><strong>2　核对原有测试</strong><p>${entry?safe(runText):'需要当前版本的一份成功工程报告，避免把旧失败归给新增用例。'}</p>
+ ${!entry?btn('framework','工程测试','flask-conical','soft'):''}</div>
+ ${eligible?`<label class="checkline"><input type="checkbox" id="allowRepair"><span>新增断言失败时，向原会话反馈用例名并请求一次最小修复。原工具可能改动项目。关闭此选项只做补测。</span></label>`:''}
+ <p class="hint">不会读取历史聊天或替你切换模型。构建失败、原用例状态改变、修复时测试被修改或证据不足都会停止自动处理。违规改动仍需人工核对，助手不会代为回滚。</p>
+ <div class="actions formActions">${btn('cancel','返回清单')}${eligible?btn('relayStart','启用本轮协作','play','primary'):''}</div>`)
+}
+async function startRelay(){
+ if(!project||!permit?.kind||batchBusy||executing||relayActive())return
+ const tree=project.worktree,source=$('input[name=relaySource]:checked')?.value
+ const repair=$('#allowRepair')?.checked===true
+ if(!source)return
+ batchBusy=true
+ try{
+  const res=await host.openReview(tree,source,repair)
+  if(res.cancel||project?.worktree!==tree)return
+  if(!res.ok)return hint(res.error)
+  relay={...res,phase:'armed',detail:'已核对 '+res.total+' 项基准测试。回到原会话提出任务，助手将等候自动提交。'}
+  clearTimeout(recheckTimer);recheckTimer=null
+  close();push('AI 协作已启用',names[source]+' · '+(repair?'允许一次自动修复':'仅补测'))
+  go('tasks')
+ }finally{batchBusy=false}
+}
+function receiveReview(data){
+ if(!relay||relay.tag!==data.tag||project?.worktree!==data.tree)return
+ Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested})
+ push(relayTitles[data.phase],data.detail+(data.summary?' '+data.summary:''))
+ const result=data.receipt
+ if(['testing','retesting'].includes(data.phase))approvedBase=null
+ if(result?.confirmedVersion&&result.worktree===data.tree&&result.complete&&result.report?.path===project.watchReports[0]){
+  seen.add(reportKey(result.report))
+  const report=addReport(result.report,'项目报告')
+  const runId=uuid(),handled=new Set()
+  for(const item of data.results||[]){
+   let r=autoRows().find(r=>r.binding.test===item.name)
+   if(!r){
+    if(requirements.filter(x=>!x.retired).length>=120)continue
+    let title=item.description||item.name
+    if(requirements.some(x=>x.title===title&&!x.retired))title+=' · '+item.name
+    r=requirement(title,'原会话新增的测试用例 · '+item.name+'。通过只代表该断言已执行并通过。',names[relay.source]+' 补测')
+    r.binding={test:item.name,paths:[],id:uuid(),path:report.path,waiting:false}
+    requirements.push(r)
+   }
+   handled.add(r.id)
+   newReceipt(r,report,snap(result,r.binding.paths),runId,result.at)
+   if(item.failed||!focused)focused=r.id
+  }
+  for(const r of autoRows())if(!handled.has(r.id))newReceipt(r,report,snap(result,r.binding.paths),runId,result.at)
+  if(data.phase==='complete'&&result.ok&&result.exitCode===0)approvedBase=result.snapshot
+  runText=data.summary||'工程测试已更新。'
+  lastRun=result.snapshot
+  filter='all'
+ }
+ if(!relayActive()&&panel.open&&$('#panel [data-act=relayCopy]'))close()
+ draw()
+}
+
+
 function frameworkBar(){
- if(!project||!host?.scanSource||paused)return ''
+ if(!project||!host?.scanSource||paused||relayActive())return ''
  const tools=detectFrameworks(project.files)
  const capable=tools.length||Object.keys(project.files).some(n=>/\.(?:py|java|[mc]?[jt]sx?)$/i.test(n))
  if(!capable)return ''
@@ -551,7 +658,7 @@ function frameworkBar(){
  const names=tools.map(k=>frameworks[k]).join('、')
  const note=active?permit.runtimeLabel+' · 已授权自动复验':names?'检测到 '+names+'，可运行整个测试套件。':'根据业务分支和已有测试查找待补场景。'
  return `<div class="sourceTools"><div class="fill"><b>检查遗漏场景</b><small>${safe(note)}</small></div>
- <div class="actions">${!executing?btn('inspect','源码分析','scan-line','soft tiny')+(tools.length?btn('framework','工程测试','flask-conical','soft tiny'):''):''}</div></div>`
+ <div class="actions">${!executing?btn('inspect','源码分析','scan-line','soft tiny')+(tools.length?btn('framework','工程测试','flask-conical','soft tiny')+(host.openReview&&host.connections?btn('relay','AI 协作','wand-sparkles','primary tiny'):''):''):''}</div></div>`
 }
 
 
@@ -610,7 +717,7 @@ function batch(){
  $('[data-act=armRun]').onclick=()=>arm(true)
 }
 function workflow(){
- if(!project)return ''
+ if(!project||relayActive())return ''
  const n=autoRows().length,active=requirements.filter(r=>!r.retired)
  const waiting=active.filter(r=>r.binding?.waiting).length
  const title=executing?'测试进行中':permit?.kind?'工程测试已开启':permit?.smart?'对话验收已开启':conversation&&!permit?'正在自动整理要求':permit?.automatic?'自动复验已开启':permit?'已允许手动运行':n?'已关联 '+n+' 项':active.length?'为要求匹配测试':'自动验收'
@@ -655,6 +762,7 @@ function header(){
 function tasksView(){
  const rows=annotated(),pending=todo()
  if(!rows.length&&!project&&!reports.length)return startView()
+ if(!rows.length&&relayActive())return `<div class="surface empty">${I('list-checks')}<h3>等待新增测试的结果</h3><p>本轮按真实测试结果生成验收记录。可在开发记录查看进度。</p></div>`
  if(!rows.length&&statusOnlySources().length&&!events.some(e=>e.prompt)){
   return `<div class="surface quick"><h2>补充原指令</h2>
    <p class="hint">工具只发来了任务状态。跨会话转交的消息可能不含原文，助手不会从回复猜测要求。粘贴一次即可继续，后续按已确认的清单复验。</p>
@@ -706,7 +814,7 @@ function draw(){
  const waiting=events.filter(e=>e.prompt)
  const candidates=waiting.length?analyzePrompt(waiting[0].prompt.raw,requirements).proposals:[]
  const glimpse=candidates.slice(0,3).map(t=>t.action+' · '+t.title.slice(0,52)+(t.title.length>52?'…':'')).join('　/　')
- area.innerHTML=workflow()+frameworkBar()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
+ area.innerHTML=relayBar()+workflow()+frameworkBar()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
   (tab==='tasks'?tasksView():tab==='reports'?reportsView():eventView())
  if(expanded&&expanded===focused&&$('#detail .casePlan'))$('#detail .casePlan').open=true
  if($('#quick')){
@@ -1019,6 +1127,12 @@ function act(a,k){
    })();break
  }
  case 'batch':batch();break
+ case 'relay':relayPanel();break
+ case 'relayStart':void startRelay();break
+ case 'relayInfo':relayInfo();break
+ case 'relayCopy':if(relayActive())void copy(relay.guidance);break
+ case 'relayOff':if(project)void host.closeReview(project.worktree);break
+ case 'relayHide':if(!relayActive()){relay=null;draw()}break
  case 'inspect':void inspectProject();break
  case 'framework':frameworkPanel();break
  case 'conversation':conversationPanel();break
@@ -1117,6 +1231,7 @@ panel.addEventListener('input',()=>{if($('#formhint'))$('#formhint').textContent
 area.addEventListener('change',e=>{if(e.target.id==='reportPicker'){rid=e.target.value;draw()}})
 panel.addEventListener('cancel',()=>host?.cancelModel())
 host?.onUpdate(state=>{projectUpdate(state);selectionReady?.()})
+host?.onReview?.(receiveReview)
 host?.onControl(s=>{
  if(s==='disconnected')reset()
  if(s==='runner-off'){
