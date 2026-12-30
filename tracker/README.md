@@ -1,6 +1,6 @@
 # 编程验收助手的本机接入与停用
 
-[下载 v0.9.1](https://github.com/BMWMWM/intent-review/releases/tag/v0.9.1) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.9.1/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.9.1/examples-multilang.zip)
+[下载 v0.10.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.10.0) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.10.0/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.10.0/examples-multilang.zip)
 
 **Apple 芯片 Mac** 可以按项目接入 Codex、Cursor、Claude Code 和 Qwen Code。**Windows x64** 支持粘贴要求、选区快捷键和项目报告跟踪，暂不接收客户端或命令行事件。两个系统都能跟踪一份项目内的 JUnit XML，核对多项要求，也可以授权运行可信脚本。只看报告可以直接拖入文件。
 
@@ -38,6 +38,36 @@
 - **只改了业务实现**　助手还须在就绪后收到该会话的启动通知，并看到原会话按指引报告仍缺断言，才可提醒补测一次。未取得真实新增用例前不能确认通过或发起修复。
 
 这些说明由原会话提供，用户无需填写。只有结束状态、成功声明或文件变化都不够。助手不会从旧对话补录指令。请核对同一项目根目录、开发记录、实际文件和报告。
+
+<a id="sender-receipt"></a>
+
+<details>
+<summary>给跨会话发送工具开发者：可选的原文回执</summary>
+
+普通用户直接在 Codex 输入业务需求即可。若你维护把消息转交到另一个本地会话的工具，可在消息成功送达后，给助手附送同一条业务文字。**只有接入了这一步的发送端才会提供回执。**
+
+[Codex 提交通知](https://developers.openai.com/codex/hooks/#userpromptsubmit)包含用户输入，结束通知只附带最后一条助手消息等信息。[Codex App Server](https://developers.openai.com/codex/app-server/#start-a-turn) 也允许用工具输出开启一轮对话。[公开实现](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/hook_runtime.rs#L776-L829) 对这类输入不发送用户提交事件。因此只看结束通知，无法知道发送前的文字是否发生了转义或改写。
+
+在 Mac 上先开启[项目自动验收](#automatic)，等助手就绪后在该项目启动目标会话。发送端必须拿到实际的项目根目录绝对路径、目标会话编号和本次成功发送对应的轮次编号。缺少任何一项就跳过，不猜测编号或复用上轮文字。发送端可以在原会话交付前运行以下示例，变量均由发送程序提供。
+
+```sh
+printf '%s' "$original_text" | \
+  '/Applications/编程验收助手.app/Contents/MacOS/编程验收助手' --bridge origin \
+  --project "$project_root" --session "$thread_id" --task "$turn_id"
+```
+
+从助手源码根目录运行时，也可以用以下方式。
+
+```sh
+printf '%s' "$original_text" | node tracker/cli.mjs origin \
+  --project "$project_root" --session "$thread_id" --task "$turn_id"
+```
+
+- 通过标准输入传送**转义前**的业务文字，原样保留内部换行、标点和空格。只接受非空 UTF-8 文本，少于 4200 个 UTF-16 代码单元，最多 16 KiB。含凭据、脱敏占位符、绝对路径、控制字符或协议标记等内容会被拒绝。发送端应避免记录原文或在命令行参数中传递原文。
+- 助手先用项目、会话和轮次核对当前授权，通过才读取标准输入。每轮最多接收一份，待核对的回执仅暂存在内存中，最长 20 分钟。回执本身不会启动应用、授权工程、触发测试或写入开发历史。退出码 0 只说明助手接收了回执，退出码 1 表示未接收。不要改成普通指令重发。
+- 本轮直接提交的原文优先。无直接提交时，助手对照发送端回执和会话引文，忽略首尾空白和换行格式的差异。两份文字不一致会暂停自动处理。没有引文时无法比对。相符仅说明两份文字一致，不证明用户身份、授权范围或需求已完整实现。
+
+</details>
 
 ### 一轮验收如何结束
 

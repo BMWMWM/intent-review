@@ -2,7 +2,7 @@
 
 订单满 50 元免配送费，否则收取 6 元。函数返回配送费，单位为元。已有测试覆盖 30 和 80 元，漏掉了刚好 50 元的订单。
 
-1. 准备 JDK 17 和 Gradle 8.13，在[编程验收助手 v0.9.1](https://github.com/BMWMWM/intent-review/releases/tag/v0.9.1)中打开包含 `build.gradle` 的练习副本。点 **工程测试**，核对工具和路径后允许运行。原有 2 项应全部通过。
+1. 准备 JDK 17 和 Gradle 8.13，在[编程验收助手 v0.10.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.10.0)中打开包含 `build.gradle` 的练习副本。点 **工程测试**，核对工具和路径后允许运行。原有 2 项应全部通过。
 2. 打开 **源码分析 → 可生成测试**，核对 [Delivery.java](src/main/java/com/example/shipping/Delivery.java) 注释里的示例 `fee(50) => 0`。点 **生成并测试**，核对新增文件后点 **写入测试文件**。确认工具和路径后点 **允许工程测试**。新增用例应失败，实际多收了 6 元。
 3. 在副本中把 `amount > 50` 改为 `amount >= 50`，保留原注释和测试，保存后复验。预期 3 项全部通过。
 
