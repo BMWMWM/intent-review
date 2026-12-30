@@ -192,7 +192,7 @@ ${marker}`
   }))
   return impacted.length>0
  }
- async function secondLook(receipt,suite){
+ async function secondLook(receipt,suite,executedAdditions){
   if(!consult||opinion)return
   if(!confirmed()){
    opinion={kind:'skipped',reason:'未取得可核对的提交原文，未发送项目内容。'}
@@ -200,12 +200,13 @@ ${marker}`
   }
   inform('checking','正在用独立的只读会话核对业务条件、遗漏与旧功能影响。')
   try{
-   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added,memories,executed:suite.rows})
+   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added:executedAdditions,memories,executed:suite.rows})
    guard()
    if(!context.tests.length||!context.implementations.length){
     opinion={kind:'skipped',reason:'没有足够的可核实源码与新增断言，未调用模型。'}
    }else{
-    opinion=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
+    const result=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
+    opinion={...result,included:context.tests.length,total:executedAdditions.length}
    }
   }catch{
    opinion={kind:'skipped',reason:'独立审查不可用、结果不完整或超时。本轮只显示本地核对结果。'}
@@ -292,7 +293,7 @@ ${marker}`
   if(opinion?.asked&&latestCases)opinion={...opinion,additional:latestCases.map(c=>c.name)}
   if(!failures.length){
    if(automatic){
-    await secondLook(outcome,suite)
+    await secondLook(outcome,suite,added)
     guard()
     const byAI=!extraRound&&!nudge&&!audit?.rows.some(r=>r.state==='conflict')&&opinionReply(opinion)
     const ask=byAI||!extraRound&&!nudge&&coverageReply(audit)
@@ -347,7 +348,8 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
    if(previous?.length)audit.previousRisks=previous
    guard()
   }
-  if(automatic&&clean){await secondLook(result,suite);guard()}
+  // Test identities are stable; pass/failure states come from this run.
+  if(automatic&&clean){await secondLook(result,suite,again);guard()}
   inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
     summary:progress(suite.counts),snapshot:state.snapshot,receipt:result,
     results:again.map(({name,status})=>({name,failed:status!=='pass'})),changes

@@ -698,7 +698,7 @@ function secondView(){
  if(relay.impacted?.length)return `<section class="opinion"><b>旧功能需要核对</b>${relay.impacted.map(i=>`<p>${safe(i.summary)}</p><small>未保持通过 · ${safe(i.tests.join('、'))}</small>`).join('')}</section>`
  if(!o)return ''
  const label={impact:'可能影响旧功能',gap:'发现待验场景',none:'未发现明确遗漏',uncertain:'业务条件待确认',skipped:'本轮未完成'}[o.kind]
- return `<section class="opinion"><b>独立 AI 审查 · ${safe(label)}</b>${o.seconds?'<small>耗时 '+Number(o.seconds)+' 秒 · 对照 '+Number(o.compared)+' 条历史规则</small>':''}
+ return `<section class="opinion"><b>独立 AI 审查 · ${safe(label)}</b>${o.seconds?'<small>耗时 '+Number(o.seconds)+' 秒 · 送审 '+Number(o.included)+' 项，审查时新增 '+Number(o.total)+' 项 · 对照 '+Number(o.compared)+' 条历史规则</small>':''}
   ${o.priorSummary?'<p><strong>关联旧规则</strong>　'+safe(o.priorSummary)+'</p>':''}
   ${o.scenario?'<p><strong>反例</strong>　'+safe(o.scenario)+'</p><p><strong>预期</strong>　'+safe(o.expected)+'</p>':''}
   <p>${safe(o.reason)}</p>${o.asked?'<small>'+(o.additional?.length?'追问后新增 '+o.additional.length+' 项 · '+safe(o.additional.join('、')):'已请求开发会话核实，尚未取得补充断言。')+'</small>':''}

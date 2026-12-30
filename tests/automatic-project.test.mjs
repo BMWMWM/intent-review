@@ -756,3 +756,29 @@ test('独立审查期间取消或源码变化会丢弃迟到意见和记忆',asy
   assert.equal(f.review.at(-1).phase,cancel?'stopped':'review')
  }
 })
+
+test('复验后用最新状态选片，首轮失败的方法也必须交给独立审查，只调用一次',async t=>{
+ for(const mixed of [true,false]){
+  const group=mixed?both:first
+  let count=0,selected=[]
+  const f=await fixture(t,{memory:true,opinion:async({context})=>{
+    count++
+    selected=context.tests.map(x=>x.name).sort()
+    return {kind:'none',summary:'订单达到门槛时不收取运费。'}
+  },steps:[{...failed(group),byFile:true},{names:group,byFile:true}]})
+  await f.mode.begin()
+  await f.prompt('订单达到门槛免运费。')
+  await f.add('test_first')
+  if(mixed)await f.add('test_second')
+  assert.equal((await f.submit()).decision,'block')
+  assert.equal(count,0)
+  await f.change('0 if n >= 50 else 6')
+  await f.finish()
+  await f.ready()
+  assert.deepEqual(selected,group.slice(1))
+  assert.equal(f.review.at(-1).opinion.included,group.length-1)
+  assert.equal(f.review.at(-1).opinion.total,group.length-1)
+  assert.equal(count,1)
+  assert.equal(f.history.length,1)
+ }
+})
