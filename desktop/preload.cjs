@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('desktop',{
   models:call('models'), cancelModel:call('cancel-model'), onSelection:receive('selection'),
   chooseProject:call('choose-project'), chooseReport:call('choose-report'), disconnect:call('disconnect'),
   connections:call('connections'), changeConnection:call('change-connection'),
+  scanSource:call('scan-source'), generateSource:call('generate-source'),grantFramework:call('grant-framework'),
   reviewHistory:call('review-history'), chooseRunner:call('choose-runner'), runChecks:call('run-checks'),
   stopRunner:call('stop-runner'), sources:call('sources'), refresh:call('refresh'), pause:call('pause'), notify:call('notify'),
   onUpdate:receive('state'), onControl:receive('control'), instructions:call('instructions')

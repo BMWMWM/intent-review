@@ -56,3 +56,33 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .caseSteps p{margin:3px 0;color:var(--muted);font-size:13px}
 .flowBar .actions{justify-content:flex-end;min-width:0;max-width:100%}
 @media(max-width:800px){.flowBar .actions{justify-content:flex-start}.casePlan{padding:12px}.prefsActions button{white-space:normal}}
+
+.sourceTools{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:0 5px;margin:0 0 18px}
+.sourceTools .fill{min-width:164px}
+.sourceTools small{margin-top:3px}
+.sourceTools .actions{flex-wrap:wrap}
+#panel:has(#insight){width:min(780px,95%);padding:24px 28px}
+.insightSummary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;background:#eef2ff}
+.insightSummary strong{color:var(--main);font-weight:650;font-size:23px}
+#insight .hint,.frameworkPanel .hint{margin:12px 0;font-size:13px;line-height:1.6}
+#insight .field{margin-top:14px}
+#insight .choice,.frameworkPicker .choice{width:100%;min-width:0}
+#insight .insightModes{margin:14px 0 9px;flex-wrap:wrap}
+#ruleFilter{padding:9px 12px}
+#sourceList{max-height:min(35vh,370px);overflow-y:auto;overscroll-behavior:contain;margin:5px 0 12px}
+.sourceCase{display:flex;gap:10px;padding:10px 12px;margin:6px 0;border-radius:10px;cursor:pointer}
+.sourceCase:hover{background:var(--wash)}
+.sourceCase:has(input:checked){background:#f0f4ff}
+.sourceCase>span{min-width:0;overflow-wrap:anywhere}
+.sourceCase b,.sourceCase small,.sourceCase span span{display:block;line-height:1.55}
+.sourceCase b{margin:3px 0;font-weight:600}
+.sourceCase span span{font-size:13px;color:var(--muted)}
+.sourceCase input{width:17px;height:17px;flex:0 0 17px;margin:3px 0 0;accent-color:var(--main)}
+.sourceFoot{gap:10px;flex-wrap:wrap;align-items:center;padding:6px 0}
+.sourceFoot .fill{min-width:135px}
+#sourceList .caseSteps{background:var(--wash);padding:12px 15px;border-radius:10px;margin:8px 0}
+#sourceList .caseSteps p{margin-top:10px;color:var(--ink)}
+.frameworkPicker{margin:16px 0 10px;color:var(--main);font-size:18px}
+.frameworkPanel .formActions{margin-top:15px;margin-bottom:22px;justify-content:flex-start}
+.frameworkPanel .actions{flex-wrap:wrap}
+@media(max-width:560px){#panel:has(#insight){padding:16px}#insight .insightModes button,.sourceFoot button,.frameworkPanel button{font-size:13px;padding:8px 10px}.sourceFoot{gap:6px}.sourceFoot .fill{min-width:100%}.insightSummary{gap:4px;padding:10px}.insightSummary strong{font-size:19px}.sourceCase{padding:9px}.sourceTools .actions{gap:5px}#sourceList{max-height:32vh}}

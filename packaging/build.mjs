@@ -19,6 +19,11 @@ const { version, devDependencies } = json(join(root, 'package.json'));
 const runtime = devDependencies.electron;
 const products = {
   code: { title: '编程验收助手', files: ['code/index.html', 'code/app.js', 'code/engine.mjs', 'code/style.css',
+    'code/source-analysis.mjs','code/java-examples.mjs','code/insights-view.mjs',
+    'desktop/insight.mjs','desktop/doc-examples.py','desktop/framework.mjs','desktop/framework-reports.mjs',
+    'shared/SAXES-LICENSE','node_modules/saxes/package.json','node_modules/saxes/saxes.js',
+    'node_modules/xmlchars/package.json','node_modules/xmlchars/LICENSE','node_modules/xmlchars/xmlchars.js',
+    'node_modules/xmlchars/xml/1.0/ed4.js','node_modules/xmlchars/xml/1.0/ed5.js','node_modules/xmlchars/xml/1.1/ed2.js','node_modules/xmlchars/xmlns/1.0/ed3.js',
     'desktop/detect.cjs','desktop/connections.mjs','tracker/integration.mjs',
     'desktop/runtime.mjs','desktop/suites.mjs','desktop/generator.mjs','code/contracts.mjs','code/cases.mjs',
     'desktop/test-runner.mjs','desktop/archive.cjs','code/requirements.mjs','code/verification.mjs',

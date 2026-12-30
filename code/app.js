@@ -1,3 +1,4 @@
+import {detectFrameworks,frameworks,reviewSource} from './insights-view.mjs'
 import {icon as I} from '../shared/icons.js'
 import {sanitize,segments,interpret,fresh,snap,parseJUnit,linkResult,statusOf,suggested,requestText} from './engine.mjs'
 import {analyzePrompt,suggestBindings} from './requirements.mjs'
@@ -224,6 +225,7 @@ function currentStatus(){
  if(recheckTimer)return pendingReason
  if(runText)return runText
  if(conversation&&!permit)return '收到明确的新要求后，自动加入清单并生成验收用例。'
+ if(permit?.kind)return permit.runtimeLabel+' · 已授权工程测试'
  if(permit?.smart&&!readyForRun().length)return '等待新要求 · '+permit.entry
  if(permit)return (permit.automatic?'自动复验已开启':'本轮已允许手动运行')+' · '+permit.entry
  if(autoRows().length)return '已关联 '+autoRows().length+' 项，可一次登记或授权运行。'
@@ -231,7 +233,7 @@ function currentStatus(){
  return '开启对话验收，自动整理要求、生成用例并复验。'
 }
 function scheduleUpdates(changed,ended,newPrompt,newItems=false){
- if(!permit?.automatic||paused||!project?.complete||!readyForRun().length)return
+ if(!permit?.automatic||paused||!project?.complete||(!permit.kind&&!readyForRun().length))return
  const added=!!(permit.smart&&newItems)
  if(executing){if(changed||added)deferred=true;return}
  const snapshot=project.snapshot
@@ -258,7 +260,7 @@ async function executeChecks(automatic=false){
  if(executing||!permit||!project||paused)return
  const set=autoRows(),rev=project.snapshot,tree=project.worktree
  const unbound=permit.smart?requirements.filter(needsMatch):[]
- if((!set.length&&!unbound.length)||!project.complete){runText='请先关联当前报告的用例，并确认项目快照完整。';draw();return}
+ if((!permit.kind&&!set.length&&!unbound.length)||!project.complete){runText='请先关联当前报告的用例，并确认项目快照完整。';draw();return}
  clearTimeout(recheckTimer);recheckTimer=null;executing=true;deferred=false
  const token=round,entry=permit.entry
  // Consume manual registrations before any IPC or file-watcher callback.
@@ -294,6 +296,12 @@ async function executeChecks(automatic=false){
    if(r.retired||r.binding?.id!==bid)continue
    r.history=r.history.filter(h=>h!==marker)
    const rows=report.cases.filter(c=>c.name===r.binding.test)
+   if(!rows.length&&r.source==='源码示例'&&['gradle','maven'].includes(permit?.kind)){
+    const alias=report.cases.filter(c=>c.name===r.binding.test+'()')
+    if(alias.length===1&&alias[0].eligible){
+     r.binding.test=alias[0].name;rows.push(alias[0])
+    }
+   }
    const ref=snap(outcome,r.binding.paths)
    if(!rows.length){
     r.history.push({at:outcome.at,state:'待补证',test:r.binding.test,paths:r.binding.paths,generation:bid,reason:'本次执行未包含该用例，请核对测试范围。',ref,runId})
@@ -305,6 +313,12 @@ async function executeChecks(automatic=false){
   const verified=scoped.filter(r=>r.state==='已验证')
   const issues=report.cases.filter(c=>['执行错误','未通过'].includes(c.state)).length
   runText=`${stamp(outcome.at)} · ${verified.length} 项已验证，${failed.length} 项未通过${unmatched.length?'，'+unmatched.length+' 项未匹配':''}${issues>failed.length?'。报告还有其他失败，请查看明细。':''}`
+  if(permit?.kind){
+   const skipped=report.cases.filter(c=>c.state==='已跳过'||c.state==='待确认').length
+   const yes=report.cases.filter(c=>c.state==='无失败标记').length
+   runText=frameworks[permit.kind]+' · 共 '+report.cases.length+' 项，'+yes+' 项通过，'+issues+' 项失败'+(skipped?'，'+skipped+' 项跳过或待核对':'')+(plans.length||unmatched.length?'。关联要求已验证 '+verified.length+' 项。':'。请在测试报告查看明细。')
+   if(!failed.length&&issues)host.notify(issues)
+  }
   push('复验结束',runText)
   if(failed.length){focused=failed[0].id;host.notify(failed.length)}
   if(!todo().length)filter='all'
@@ -325,6 +339,7 @@ function casePlan(rows){
 }
 function caseDetails(r){
  if(r.retired)return ''
+ if(r.source==='源码示例')return '<p class="hint">验收依据来自源码文档，执行结果按生成的独立断言核对。</p>'
  const list=generateCases(r.title)
  return `<details class="casePlan"><summary>验收用例 · ${list.length} 条</summary><p class="hint">按要求自动生成，未逐条执行。通过状态只来自关联测试。</p>
  ${list.map((t,i)=>`<div class="caseSteps"><b>${i+1}. ${safe(t.name)}</b><p>前置　${safe(t.setup)}</p><p>操作　${safe(t.action)}</p><p>预期　${safe(t.expected)}</p></div>`).join('')}
@@ -435,6 +450,110 @@ async function chooseRunner(automatic,options){
 function enableHistory(){
  retention=true;lastSaved='';savingError='';close();draw();toast('已开启本机留存。')
 }
+// Source plans never supply a command. The native process keeps every script,
+// verifies the snapshot again on save and asks before executing a build.
+async function inspectProject(){
+ if(!project||!host?.scanSource||paused||executing||batchBusy)return
+ const {worktree:tree,snapshot:version}=project
+ modal('源码分析','<div id="readingSource"><p>正在核对业务分支、文档示例与已有断言…</p><p class="hint">仅在本机静态读取当前项目，分析不会运行项目代码。</p></div>')
+ const target=$('#readingSource')
+ const result=await host.scanSource(tree,version).catch(()=>({ok:false}))
+ if(!panel.open||target!==$('#readingSource')||project?.worktree!==tree)return
+ if(!result.ok||project.snapshot!==version)return hint(result.error||'分析未完成，请刷新项目后重试。')
+ reviewSource(result.view,{safe,modal,btn,pick,panel,hint,copy,submit:async ids=>{
+  if(batchBusy)return
+  if(ids.length+requirements.filter(r=>!r.retired).length>120)return hint('请缩小选择范围，本轮上限为 120 项。')
+  if(!project||paused||project.worktree!==tree||project.snapshot!==version)return hint('项目已变化，请重新分析。')
+  batchBusy=true
+  try{
+   const response=await host.generateSource(tree,version,ids)
+   if(response.cancel||tree!==project?.worktree)return
+   if(!response.ok)return hint(response.error)
+   const ready=await waitForSelection(()=>project?.worktree===tree&&response.written.every(f=>Object.hasOwn(project.files,f)))
+   if(!ready)return hint('已生成文件，项目状态尚未更新。请刷新后再运行。')
+   const type=response.links[0].kind
+   const kind=type==='pytest'?'pytest':detectFrameworks(project.files).find(k=>k!=='pytest')
+   const entries=[]
+   for(const link of response.links){
+    const title=link.title
+    if(requirements.some(r=>r.title===title&&!r.retired))continue
+    const desc=link.file+' 第 '+link.line+' 行 · '+link.reason+'。生成文件 '+link.script
+    const r=requirement(title,desc,'源码示例')
+    if(kind)r.binding={id:uuid(),path:frameworkPath(kind),test:link.test,paths:[],waiting:false}
+    requirements.push(r);entries.push([r,link.test])
+   }
+   if(entries.length)focused=entries[0][0].id
+   filter='all'
+   push('已生成可执行测试',response.links.length+' 条断言 · '+response.written.join('、'))
+   close();go('tasks')
+   if(kind)frameworkPanel(kind,response.written,entries)
+   else toast('已生成测试，请使用项目原有方式运行。')
+  }catch{hint('请检查文件和项目状态后再试。')}
+  finally{batchBusy=false}
+ }})
+}
+const frameworkPath=kind=>'验收助手-'+kind+'.xml'
+function frameworkPanel(preferred,files=[],entries=[]){
+ if(!project||paused||executing)return
+ const choices=detectFrameworks(project.files)
+ const chosen=choices.includes(preferred)?preferred:choices[0]
+ if(!chosen)return modal('工程测试',`<p>未检测到 Maven、Gradle 或 pytest 工程。请打开包含构建配置或 Python 测试的根目录。普通脚本仍可以使用对话验收。</p>${btn('cancel','返回清单','','soft')}`)
+ const picker=choices.length>1?pick('frameworkKind',choices.map(k=>[k,frameworks[k]]),chosen,'测试工具'):`<b>${frameworks[chosen]}</b>`
+ const tree=project.worktree
+ modal('工程测试',`<div class="frameworkPanel">
+ ${files.length?`<div class="inset"><b>已写入 ${files.length} 个测试文件</b><small>${safe(files.join('、'))}</small></div>`:''}
+ <div class="frameworkPicker">${picker}</div>
+ <p id="frameworkHelp"></p>
+ <p class="hint">仅运行当前工程的测试任务。授权后立即运行，文件变化后自动复验。工程代码与依赖可能读写文件或访问网络，首次构建可能需要下载依赖。</p>
+ <div class="actions formActions">${btn('cancel','暂不运行') }${btn('runSuite','使用默认环境','play','primary')}</div>
+ <h3>使用其他环境</h3><p id="chooseTool" class="hint"></p>
+ <div class="actions">${btn('pickToolDir','选择安装目录','folder-open','soft')}${btn('pickTool','选择可执行文件','','soft')}</div>
+ </div>`)
+ const kind=()=>$('#frameworkKind')?.value||chosen
+ function display(){
+  const k=kind()
+  $('#frameworkHelp').textContent=frameworks[k]+' 将运行整套测试，写入 '+frameworkPath(k)+'。'
+  $('#chooseTool').textContent=k==='pytest'?'可选择装有 pytest 的虚拟环境目录或 Python 解释器。请核对依赖。':'可选择完整发行版目录或 '+(k==='maven'?'mvn':'gradle')+' 文件。需要 JDK 17 或更高版本，使用独立临时目录，不使用项目启动脚本。'
+ }
+ display()
+ if($('#frameworkKind'))$('#frameworkKind').onchange=display
+ const launch=async custom=>{
+  if(batchBusy||tree!==project?.worktree||paused||executing)return
+  const k=kind()
+  batchBusy=true
+  try{
+   const res=await host.grantFramework(tree,k,custom)
+   if(res.cancel||project?.worktree!==tree)return
+   if(!res.ok)return hint(res.error)
+   clearAuto()
+   const ready=await waitForSelection(()=>project?.worktree===tree&&project.watchReports[0]===res.report&&Object.hasOwn(project.files,res.entry))
+   if(!ready||paused){void host.stopRunner(tree);return hint('项目状态未同步，已停止运行授权。')}
+   for(const [r,test] of entries)if(!r.retired&&r.binding?.test===test)r.binding.path=res.report
+   for(const row of requirements)if(row.binding)row.binding.waiting=false
+   permit=res;conversation=true;collectExisting()
+   push('工程测试已开启',res.runtimeLabel+' · '+res.entry)
+   close();go('tasks')
+   await executeChecks(false)
+  }catch{hint('无法启动工程，请检查安装路径与测试环境。')}
+  finally{batchBusy=false}
+ }
+ $('[data-act=runSuite]').onclick=()=>launch(false)
+ $('[data-act=pickToolDir]').onclick=()=>launch('directory')
+ $('[data-act=pickTool]').onclick=()=>launch('file')
+}
+function frameworkBar(){
+ if(!project||!host?.scanSource||paused)return ''
+ const tools=detectFrameworks(project.files)
+ const capable=tools.length||Object.keys(project.files).some(n=>/\.(?:py|java|[mc]?[jt]sx?)$/i.test(n))
+ if(!capable)return ''
+ const active=permit?.kind
+ const names=tools.map(k=>frameworks[k]).join('、')
+ const note=active?permit.runtimeLabel+' · 已授权自动复验':names?'检测到 '+names+'，可运行整个测试套件。':'根据业务分支和已有测试查找待补场景。'
+ return `<div class="sourceTools"><div class="fill"><b>检查遗漏场景</b><small>${safe(note)}</small></div>
+ <div class="actions">${!executing?btn('inspect','源码分析','scan-line','soft tiny')+(tools.length?btn('framework','工程测试','flask-conical','soft tiny'):''):''}</div></div>`
+}
+
+
 function settingsRun(){
  if(!project||paused)return toast('请先恢复项目跟踪。')
  modal('运行与留存',`<div class="inset"><h3>${safe(tLabel(project.root))}</h3><p>${safe(currentStatus())}</p><small>${permit?('已授权　'+safe(permit.entry)+'　'+safe(permit.runtimeLabel)): '未授权任何脚本'}</small></div>
@@ -493,8 +612,8 @@ function workflow(){
  if(!project)return ''
  const n=autoRows().length,active=requirements.filter(r=>!r.retired)
  const waiting=active.filter(r=>r.binding?.waiting).length
- const title=executing?'测试进行中':permit?.smart?'对话验收已开启':conversation&&!permit?'正在自动整理要求':permit?.automatic?'自动复验已开启':permit?'已允许手动运行':n?'已关联 '+n+' 项':active.length?'为要求匹配测试':'自动验收'
- const action=paused?btn('pause','恢复跟踪','play','soft tiny'):executing?btn('offRun','停止','pause','danger tiny'):(!active.length?'':(permit&&readyForRun().length?btn('runNow','立即复验','play','primary tiny'):n?btn('rearm','一键登记复验','rotate-cw','soft tiny'):'')+btn('batch','批量关联','list-checks','tiny '+(n||permit||groupsFor(requirements,project.files).length?'soft':'primary')))
+ const title=executing?'测试进行中':permit?.kind?'工程测试已开启':permit?.smart?'对话验收已开启':conversation&&!permit?'正在自动整理要求':permit?.automatic?'自动复验已开启':permit?'已允许手动运行':n?'已关联 '+n+' 项':active.length?'为要求匹配测试':'自动验收'
+ const action=paused?btn('pause','恢复跟踪','play','soft tiny'):executing?btn('offRun','停止','pause','danger tiny'):(!active.length?(permit?.kind?btn('runNow','立即复验','play','primary tiny'):''):(permit&&readyForRun().length?btn('runNow','立即复验','play','primary tiny'):n?btn('rearm','一键登记复验','rotate-cw','soft tiny'):'')+btn('batch','批量关联','list-checks','tiny '+(n||permit||groupsFor(requirements,project.files).length?'soft':'primary')))
  return `<div class="flowBar"><div class="fill"><h3>${title}${!executing&&waiting?' · '+waiting+' 项等待报告':''}</h3><p id="runNote">${safe(currentStatus())}</p>${timeoutWarning?'<small>本轮未收到结束通知，按文件变化复验。</small>':''}</div><div class="actions">${!paused&&!executing?generateButton()+btn('conversation',conversation?'对话设置':'对话验收','wand-sparkles','tiny '+(conversation||active.length?'soft':'primary')):''}${action}${!paused?btn('runSettings',savingError?'运行与留存 · 请检查':retention?'运行与留存 · 已开启':'运行与留存','settings-2','tiny link'):''}</div></div>`
 }
 
@@ -586,7 +705,7 @@ function draw(){
  const waiting=events.filter(e=>e.prompt)
  const candidates=waiting.length?analyzePrompt(waiting[0].prompt.raw,requirements).proposals:[]
  const glimpse=candidates.slice(0,3).map(t=>t.action+' · '+t.title.slice(0,52)+(t.title.length>52?'…':'')).join('　/　')
- area.innerHTML=workflow()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
+ area.innerHTML=workflow()+frameworkBar()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
   (tab==='tasks'?tasksView():tab==='reports'?reportsView():eventView())
  if(expanded&&expanded===focused&&$('#detail .casePlan'))$('#detail .casePlan').open=true
  if($('#quick')){
@@ -899,6 +1018,8 @@ function act(a,k){
    })();break
  }
  case 'batch':batch();break
+ case 'inspect':void inspectProject();break
+ case 'framework':frameworkPanel();break
  case 'conversation':conversationPanel();break
  case 'freshRound':freshRound();break
  case 'copyCases':copy(casePlan(requirements));break
@@ -999,7 +1120,7 @@ host?.onControl(s=>{
  if(s==='disconnected')reset()
  if(s==='runner-off'){
   const wasActive=!!permit;clearAuto()
-  if(wasActive)runText='入口或报告已变化，测试授权已停止。请检查后重新授权。'
+  if(wasActive)runText='入口、构建配置或报告已变化，测试授权已停止。请检查后重新授权。'
   for(const r of requirements)if(r.binding)r.binding.waiting=false
  }
  if(s==='paused'||s==='resumed'){conversation=false;turns.clear();clearAuto();arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}

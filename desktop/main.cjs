@@ -39,6 +39,7 @@ const settingsFile=path.join(app.getPath('userData'),'preferences.json')
 const shortcuts=['','CommandOrControl+Shift+J','CommandOrControl+Shift+K','CommandOrControl+Shift+U','CommandOrControl+Shift+Y','CommandOrControl+Shift+9','CommandOrControl+Shift+8']
 let prefs={hotkey:'',model:'',notifications:false,background:false}
 let win,tray,quitting=false,selectionWorker=null,tracker=null,epoch=0,watch=null,tracking=null
+let insight=null
 let activeModel=null,activeList=null,plan=null,execution=null,runnerBusy=false,grantVersion=0
 const reviewStore=code?require('./archive.cjs').archive(app.getPath('userData')):null
 function revokeRunner(){
@@ -55,6 +56,7 @@ function cancelSelection(){
  worker?.kill()
 }
 function stopTracking(){
+ insight=null
  revokeRunner()
  epoch++
  tracking?.abort();tracking=null
@@ -147,7 +149,7 @@ async function connect(){
   const t=await openTracker(root,(s)=>{
    if(epoch!==mine||!watch||watch.paused)return
    const checked=plan?.checked
-   if(checked&&(s.worktree!==checked.worktree||s.files[checked.entry]!==checked.hash)){
+   if(checked&&(s.worktree!==checked.worktree||s.files[checked.entry]!==checked.hash||Object.entries(checked.guarded||{}).some(([file,hash])=>s.files[file]!==hash))){
     revokeRunner()
     send('control','runner-off')
    }
@@ -263,6 +265,82 @@ function initIPC(){
   else return {ok:false,error:'无效的留存操作。'}
   return {ok:true}
  })
+ handle('scan-source',async(tree,version)=>{
+  if(!tracker||watch?.paused||tree!==watch?.identity||runnerBusy)return {ok:false,error:'项目暂时不可用。'}
+  const mine=epoch,state=await tracker.refresh()
+  if(mine!==epoch||state?.snapshot!==version||!state.complete)return {ok:false,error:'项目快照已变化或不完整，请刷新。'}
+  const {inspectSources}=await importFile('desktop/insight.mjs')
+  const result=await inspectSources(watch.root,state)
+  if(mine!==epoch||tracker?.state?.snapshot!==version)return {ok:false,error:'源码在读取期间发生了变化，请重新分析。'}
+  insight=result
+  return {ok:true,view:result.view}
+ })
+ handle('generate-source',async(tree,version,ids)=>{
+  if(!tracker||!insight||watch?.paused||tree!==watch?.identity||insight.state.worktree!==tree||
+     insight.state.snapshot!==version||runnerBusy||execution)return {ok:false,error:'请先分析当前版本，等运行结束后再生成。'}
+  const mine=epoch,saved=insight,grant=grantVersion
+  const valid=()=>mine===epoch&&grant===grantVersion&&!execution&&!quitting&&saved===insight&&tree===watch?.identity
+  runnerBusy=true
+  try{
+   const {selectPlans,writePlans}=await importFile('desktop/insight.mjs')
+   const {scripts,selected}=selectPlans(saved,ids)
+   const file=selected[0].file
+   const approval=await dialog.showMessageBox(win,{type:'question',title:'写入自动生成的测试',defaultId:1,cancelId:1,noLink:true,
+    message:`在本项目新增 ${scripts.length} 个测试文件？`,
+    detail:`项目　${watch.root}\n规则来源　${file}\n共 ${selected.length} 条断言。目标文件\n${scripts.slice(0,5).map(s=>s.relative).join('\n')}${scripts.length>5?'\n其他文件使用同一命名规则。':''}\n\n只新增，不覆盖已有文件。请核对项目文档中的预期。写入后会停用原运行授权，执行工程测试需另行确认。`,
+    buttons:['写入测试文件','取消']})
+   if(approval.response!==0||!valid())return {cancel:true}
+   if(plan){revokeRunner();send('control','runner-off')}
+   const result=await writePlans(saved,ids,()=>mine===epoch&&saved===insight&&!execution&&!quitting)
+   insight=null
+   if(mine!==epoch)return {cancel:true}
+   const state=await tracker.refresh()
+   return {ok:true,...result,snapshot:state?.snapshot}
+  }catch(e){
+   const files=e.written||[]
+   return {ok:false,error:files.length?'生成中断。已写入 '+files.join('、')+'，请核对其余文件。':'未能生成测试。请检查是否重名、目录受限或源码已变化。'}
+  }finally{runnerBusy=false}
+ })
+ handle('grant-framework',async(tree,kind,custom)=>{
+  const labels={maven:'Maven',gradle:'Gradle',pytest:'pytest'}
+  if(!Object.hasOwn(labels,kind)||!tracker||watch?.identity!==tree||watch.paused||runnerBusy||execution)return {ok:false,error:'请先打开工程并等候当前测试结束。'}
+  const mine=epoch,version=grantVersion,root=watch.root
+  const same=()=>mine===epoch&&grantVersion===version&&watch?.identity===tree&&!quitting&&!execution
+  runnerBusy=true
+  try{
+   const {prepareFramework}=await importFile('desktop/framework.mjs')
+   let executable,checked
+   if(custom){
+    const pick=await dialog.showOpenDialog(win,{title:kind==='pytest'?'选择已安装 pytest 的 Python 解释器或虚拟环境目录':'选择已安装的 '+labels[kind]+' 入口或发行版目录',defaultPath:root,
+      properties:custom==='directory'?['openDirectory','dontAddToRecent']:['openFile','dontAddToRecent']})
+    if(!same()||pick.canceled)return {cancel:true}
+    executable=pick.filePaths[0]
+    if(custom==='directory'){
+     const win32=process.platform==='win32'
+     const tools={pytest:win32?'Scripts/python.exe':'bin/python',maven:win32?'bin/mvn.cmd':'bin/mvn',gradle:win32?'bin/gradle.bat':'bin/gradle'}
+     executable=path.join(executable,tools[kind])
+    }
+   }
+   checked=await prepareFramework(root,kind,{executable})
+   if(!same()||checked.worktree!==tree)return {cancel:true}
+   const approval=await dialog.showMessageBox(win,{type:'warning',title:'授权工程测试',defaultId:1,cancelId:1,noLink:true,
+    message:'允许本次会话运行 '+labels[kind]+' 工程测试？',
+    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。每次最多两分钟。\n\n暂停、切换项目、退出或发现构建配置变化时停止授权。`,
+    buttons:['允许工程测试','取消']})
+   if(approval.response!==0||!same())return {cancel:true}
+   const state=await tracker.refresh()
+   if(!same()||!state?.complete||Object.entries(checked.guarded).some(([file,hash])=>state.files[file]!==hash))return {ok:false,error:'构建配置有变化，请重新授权。'}
+   const old=watch.reports
+   watch.reports=[checked.reportPath]
+   try{await tracker.setReports(watch.reports)}catch(err){if(same())watch.reports=old;throw err}
+   if(!same())return {cancel:true}
+   plan={checked,automatic:true,smart:true,lastAuto:'',triggers:[]}
+   return {ok:true,entry:checked.entry,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,automatic:true,smart:true,kind}
+  }catch(e){
+   return {ok:false,error:['FRAMEWORK_ERROR','REPORT_CONFLICT','RUNTIME_UNAVAILABLE'].includes(e.code)?e.message:'未能确认工程或运行环境，请检查入口和工具安装。'}
+  }finally{runnerBusy=false}
+ })
+
  handle('choose-runner',async(tree,automatic,options)=>{
    const mode=options?.kind
    const smart=['recommend','browse','generate'].includes(mode)
@@ -352,7 +430,8 @@ function initIPC(){
       saved.triggers.push(now)
     }
     saved.lastAuto=revision
-    const result=await run(saved.checked,{signal:controller.signal})
+    const execute=saved.checked.kind?(await importFile('desktop/framework.mjs')).runFramework:run
+    const result=await execute(saved.checked,{signal:controller.signal})
     if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
     await tracker.refresh()
     if(saved!==plan||mine!==epoch||controller.signal.aborted)return {cancel:true}
@@ -360,7 +439,7 @@ function initIPC(){
    }catch(error){
     if(controller.signal.aborted||mine!==epoch||saved!==plan)return {cancel:true}
     revokeRunner()
-    return {ok:false,revoked:true,error:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
+    return {ok:false,revoked:true,error:['FRAMEWORK_ERROR','REPORT_CONFLICT'].includes(error?.code)?error.message:error?.message?.includes('超时')?'运行超时，授权已停止。':'入口变化、权限受限或执行失败，授权已停止。请检查后重新选择。'}
    }finally{if(execution===controller)execution=null}
  })
  handle('connections',async tree=>isMac?(await getService()).list(tree):{ok:false,error:'此系统请使用本地报告。'})
