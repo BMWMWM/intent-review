@@ -2,7 +2,7 @@
 
 订单满 100 元减 10 元，满 200 元减 25 元，两档不叠加。函数返回优惠金额，单位为元。已有测试覆盖 80、150 和 220 元，漏掉了刚好 100 元的订单。
 
-1. 准备 JDK 17 和 Maven 3.9，在[编程验收助手 v0.11.2](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.2)中打开包含 `pom.xml` 的练习副本。点 **工程测试**，核对工具和路径后允许运行。原有 3 项应全部通过。汇总报告在 `target/验收助手-maven.xml`。
+1. 准备 JDK 17 和 Maven 3.9，在[编程验收助手 v0.11.3](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.3)中打开包含 `pom.xml` 的练习副本。点 **工程测试**，核对工具和路径后允许运行。原有 3 项应全部通过。汇总报告在 `target/验收助手-maven.xml`。
 2. 打开 **源码分析 → 可生成测试**，核对 [Discount.java](src/main/java/com/example/pricing/Discount.java) 注释里的示例 `discount(100) => 10`。点 **生成并测试**，核对新增文件后点 **写入测试文件**。确认工具和路径后点 **允许工程测试**。新增用例应失败，实际优惠为 0 元。
 3. 在副本中把 `amount > 100` 改为 `amount >= 100`，保留原注释和测试，保存后复验。预期 4 项全部通过。
 

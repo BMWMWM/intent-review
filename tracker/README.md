@@ -1,6 +1,6 @@
 # 编程验收助手的本机接入与停用
 
-[下载 v0.11.2](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.2) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.2/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.2/examples-multilang.zip)
+[下载 v0.11.3](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.3) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.3/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.3/examples-multilang.zip)
 
 **Apple 芯片 Mac** 可以按项目接入 Codex、Cursor、Claude Code 和 Qwen Code。**Windows x64** 支持粘贴要求、选区快捷键和项目报告跟踪，暂不接收客户端或命令行事件。两个系统都能跟踪一份项目内的 JUnit XML，核对多项要求，也可以授权运行可信脚本。只看报告可以直接拖入文件。
 
