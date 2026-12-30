@@ -2,15 +2,17 @@
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { projectRoot, relativeName, MiB } from './project.mjs'
-import { codexStop, feedbackJSON, mask, send } from './bridge.mjs'
+import { codexStop, feedbackJSON, mask, send, validOrigin } from './bridge.mjs'
 import { codexSessionSources, feedbackSources, hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
 const validId = value => typeof value === 'string' && /^[\p{L}\p{N}._:@+-]{1,128}$/u.test(value)
 
 const help = `本轮验收接入工具。需先打开相同项目并授权来源。
+  origin --project /项目绝对路径 --session 会话编号 --task 轮次编号  仅供发送端通过标准输入核对已转交的业务文本
   prompt --project .                                  从标准输入分享本轮要求
   change --project . --path src/date.js               可重复指定文件
   begin --project . --run 17 --report result.xml --bind '{"requirement":"日期","test":"日期测试","paths":["src/date.js"]}'
@@ -18,7 +20,7 @@ const help = `本轮验收接入工具。需先打开相同项目并授权来源
   hook --source claude|qwen|codex|cursor --project /项目绝对路径   仅供用户主动配置的项目事件
 可选 --session 和 --task 指明会话和任务。--bind 可重复。程序不会执行测试。`
 
-async function stdin(limit, deadline) {
+async function stdin(limit, deadline, strict = false) {
   const chunks = []
   let size = 0
   const timer = setTimeout(() => process.stdin.destroy(new Error('输入超时。')),deadline)
@@ -27,7 +29,8 @@ async function stdin(limit, deadline) {
       if ((size += chunk.length) > limit) throw new Error('输入过长。')
       chunks.push(chunk)
     }
-    return Buffer.concat(chunks).toString('utf8')
+    const data = Buffer.concat(chunks)
+    return strict ? new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data) : data.toString('utf8')
   } finally { clearTimeout(timer) }
 }
 
@@ -91,7 +94,7 @@ export async function runCli(args,{canWake,wake}={}) {
   const hook = type === 'hook'
   try {
     const str = {type:'string'}
-    const {values:v} = parseArgs({args:rest,options:{
+    const {values:v,tokens} = parseArgs({args:rest,tokens:type==='origin',options:{
       project:str,session:str,task:str,source:str,run:str,report:str,feedback:str,
       path:{...str,multiple:true},bind:{...str,multiple:true}
     }})
@@ -100,6 +103,19 @@ export async function runCli(args,{canWake,wake}={}) {
       const supported = v.feedback === 'session' ? v.source === 'codex' :
         feedbackSources.includes(v.source) && ['prompt','stop'].includes(v.feedback)
       if (!hook || !supported) throw new Error()
+    }
+    if (type === 'origin') {
+      const keys = tokens.map(t=>t.name)
+      if (keys.length !== 3 || !['project','session','task'].every(k=>keys.includes(k)) ||
+          !path.isAbsolute(v.project) || !validId(v.session) || !validId(v.task)) throw new Error()
+      const project = await projectRoot(v.project)
+      const origin = {source:'codex',type,sessionId:v.session,taskId:v.task,requestId:randomUUID()}
+      // Never wake a client or read stdin on an unavailable or unrelated turn.
+      if (await send(project,{...origin,probe:true}) !== 'ok') throw new Error()
+      const text = await stdin(16*1024,2500,true)
+      if (!validOrigin(text) || await send(project,{...origin,probe:false,text}) !== 'ok') throw new Error()
+      console.log('发送端回执已接收，仅用于核对本轮内容。')
+      return 0
     }
     const project = await projectRoot(v.project)
     let event, needsWake = false

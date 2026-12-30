@@ -660,20 +660,31 @@ let relay=null,approvedBase=null
 const relayTitles={armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
 const relayActive=()=>relay&&['armed','writing','testing','repair','retesting'].includes(relay.phase)
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
+function requestLabel(request){
+ if(request?.origin==='sender'){
+  if(request.comparison==='changed')return '发送端与引文不一致'
+  if(request.comparison==='same')return '发送端原文与引文一致'
+  return '发送端原文，未取得引文'
+ }
+ return request?.origin==='direct'?'提交原文':'会话引文，未核实原文'
+}
 function auditView(){
  const {request,audit,automatic,extraRound}=relay
  if(!automatic)return ''
  if(!request)return '<p>未取得可安全引用的本轮需求。仅显示执行结果，无法判断需求覆盖范围。</p>'
  const rows=audit?.rows||[],covered=rows.filter(r=>r.state==='evidence').length
- const source=request.origin==='direct'?'提交原文':'会话引文，未核实原文'
+ const source=requestLabel(request)
+ const risks=(audit?.risks||[]).map(x=>`<li><b class="unresolved">源码线索</b><div>${safe(x.detail)}<small>${safe(x.file)} · 第 ${x.line} 行</small></div></li>`).join('')
+ const previous=(audit?.previousRisks||[]).map(x=>`<li><b>修复前线索</b><div>${safe(x.detail)}<small>${safe(x.file)} · 原第 ${x.line} 行</small></div></li>`).join('')
  const overview=rows.length?' · '+covered+' 项有样例依据，'+(rows.length-covered)+' 项待核对':''
  const detail=rows.map(row=>{
   const has=row.state==='evidence'
-  const state=has?'有样例依据':row.state==='missing'?'未匹配断言':'待人工判断'
-  return `<li><b class="${has?'supported':'unresolved'}">${state}</b><div>${row.derived?'推导组合 · ':''}${safe(row.title)}<small>${safe(row.reason)} ${safe(row.names.join('、'))}</small></div></li>`
+  const state=has?'有样例依据':row.state==='conflict'?'断言方向相反':row.state==='missing'?'未匹配断言':'待人工判断'
+  return `<li><b class="${has?'supported':'unresolved'}">${state}</b><div>${row.derived?'推导组合 · ':row.semantic?'业务条件 · ':''}${safe(row.title)}<small>${safe(row.reason)} ${safe(row.names.join('、'))}</small></div></li>`
  }).join('')
- return `<details class="casePlan demandAudit" data-round="${safe(relay.tag)}"><summary>需求核对 · ${source}${overview}${extraRound?' · 已请求补充':''}</summary>
+ return `<details class="casePlan demandAudit" data-round="${safe(relay.tag)}"><summary>需求核对 · ${source}${overview}${risks?' · 有源码线索':''}${extraRound?' · 已请求补充':''}</summary>
   <div class="demandSource">${safe(request.text)}</div>
+  ${risks||previous?'<ul>'+risks+previous+'</ul><p>源码线索来自局部条件，其他分支可能另有约束，不能单独证明缺陷。</p>':''}
   ${detail?'<ul>'+detail+'</ul>':''}
   <p>只核对本轮实际通过的新增方法。未识别到断言也可能是写法不同，请结合源码判断。样例通过不能证明整条规则都已实现。</p></details>`
 }
@@ -683,7 +694,7 @@ function relayBar(){
  const order=['armed','writing','testing','repair','retesting']
  const step=order.indexOf(relay.phase)
  const done=relay.phase==='complete'
- const unresolved=done&&relay.automatic&&(!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay')
+ const unresolved=done&&relay.automatic&&(!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length)
  const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">
@@ -742,6 +753,7 @@ function receiveReview(data){
  if(data.request&&!relay.logged){
   relay.logged=true
   if(data.request.origin==='relay')push('Codex · 会话引文，未核实原文',data.request.text,'instruction')
+  if(data.request.origin==='sender')push('Codex · '+requestLabel(data.request),'仅核对本轮发送内容，不替代执行证据。')
  }
  if(data.audit&&data.phase==='complete'){
   const count=data.audit.rows.filter(r=>r.state==='evidence').length
@@ -882,7 +894,7 @@ function header(){
   const shown=project.sources.filter(k=>k!=='manual')
   const arrived=shown.filter(k=>arrivals.get(k)?.prompt)
   const partial=statusOnlySources()
-  const label=relay?.request?.origin==='relay'?'Codex · 已收到会话引文，未核实提交原文':arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):partial.length?partial.map(k=>names[k]).join('、')+' · 仅收到状态，未收到指令原文':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
+  const label=relay?.request?.origin==='sender'?'Codex · '+requestLabel(relay.request):relay?.request?.origin==='relay'?'Codex · 已收到会话引文，未核实提交原文':arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):partial.length?partial.map(k=>names[k]).join('、')+' · 仅收到状态，未收到指令原文':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
   head.querySelector('.section .fill').insertAdjacentHTML('beforeend','<p class="sourceState">'+safe(label)+'</p>')
  }
  $('#notice').textContent=project?.warnings.join(' ')||''

@@ -1,5 +1,6 @@
 // Only the original submit event is authoritative. A relay quote can help
 // find missing evidence, but cannot enable a run or override a restriction.
+import {semanticReview} from './semantic-evidence.mjs'
 import {mask} from '../tracker/bridge.mjs'
 import {defaultEvidence} from './default-values.mjs'
 import {auditObligations} from './obligations.mjs'
@@ -9,7 +10,7 @@ export const quoteGuidance='如果本轮通过桌面转交、未收到专门的�
 export const submitReceipt='本轮原文已由提交事件接收，不必再次引用。'
 
 export function demand(text,origin){
- if(typeof text!=='string'||!['direct','relay'].includes(origin))return null
+ if(typeof text!=='string'||!['direct','relay','sender'].includes(origin))return null
  if(origin==='relay'){
   if(text.length>=8192||text.match(/【本轮需求】/g)?.length!==1||text.match(/【需求结束】/g)?.length!==1)return null
   const matched=text.trimEnd().match(/(?:^|\n)【本轮需求】[ \t]*\r?\n([\s\S]+?)\r?\n【需求结束】$/)
@@ -40,6 +41,13 @@ export function adjacentSample(text){
 export async function inspectDemand(request,project,base,state,added){
  if(!request)return null
  const methods=await executedMethods(project,base,state,added)
+ const business=await semanticReview(request.text,methods,project,state)
+ if(business){
+  // Preserve explicit examples in a mixed request. General descriptions do
+  // not become completed merely because a separate decision has evidence.
+  const examples=auditObligations(request.text,methods).filter(x=>x.state!=='unknown')
+  return {...request,risks:business.risks,rows:[...business.rows,...examples].slice(0,24)}
+ }
  const branches=defaultEvidence(request.text,methods)
  const rows=branches.length?branches:auditObligations(request.text,methods)
  const challenge=adjacentSample(request.text)
@@ -54,7 +62,14 @@ export async function inspectDemand(request,project,base,state,added){
 // Never convert a quote, report or test source into an instruction.
 export function coverageReply(audit){
  const gaps=audit?.rows.filter(row=>row.state==='missing')||[]
- if(!gaps.length)return
+ if(!gaps.length||audit.comparison==='unavailable'||audit.rows.some(r=>r.state==='conflict'))return
+ const decisions=gaps.filter(r=>r.semantic).sort((a,b)=>Number(!!b.risk)-Number(!!a.risk)||Number(b.derived)-Number(a.derived))
+ if(decisions.length){
+  const hints=[...new Set(decisions.map(r=>r.hint).filter(s=>typeof s==='string'&&/^[\p{Script=Han}0-9 ，。！？、（）]{4,150}$/u.test(s)))].slice(0,5)
+  if(!hints.length)return
+  return {decision:'block',reason:'【验收助手补测】首轮用例通过。本机对照业务规则、源码条件和已执行的断言，以下场景缺少可确认的独立证据。请先对照用户原话和已有测试核实。'+hints.join('')+
+   '只在原需求允许且确实遗漏时补充独立测试方法。请在方法内直接写明角色、状态、实际数量等前置条件，并断言业务调用的结果或副作用。保留已有实现、测试与配置。不自行运行，不提交，不发布。只报告本次新增方法，沿用原格式。已覆盖或预期不明确时请说明并停止。'}
+ }
  const combo=gaps.some(r=>r.derived)
  return {decision:'block',reason:'【验收助手补测】首轮新增用例已通过。本机独立核对仍有 '+gaps.length+' 个样例缺少对应断言。'+
   (combo?'请核对原需求是否要求每处只处理一层。若是，请把原文前两组转换的输入按第一、第二、第一的顺序紧邻拼接，不加空格，对照三段预期同序拼接，补一条独立的组合断言。':'')+
@@ -65,6 +80,13 @@ export function coverageReply(audit){
 // A relay can escape text before the model sees it. In particular the exact
 // strings "&unknown;" and "&amp;unknown;" have different business meanings.
 // Never guess a decoding depth or repair an implementation from that quote.
+export function matchOrigin(sent,quote){
+ if(!sent)return quote
+ if(!quote)return {...sent,comparison:'unavailable'}
+ const clean=s=>s.replace(/\r\n?/g,'\n')
+ return {...sent,comparison:clean(quote.text)===clean(sent.text)?'same':'changed'}
+}
+
 export function ambiguousRelay(request){
- return request?.origin==='relay'&&/&(?:amp|lt|gt|quot|apos|#(?:0*(?:34|38|39|60|62)|x0*(?:22|26|27|3c|3e)));/i.test(request.text)
+ return (request?.origin==='relay'||request?.comparison==='unavailable')&&/&(?:amp|lt|gt|quot|apos|#(?:0*(?:34|38|39|60|62)|x0*(?:22|26|27|3c|3e)));/i.test(request.text)
 }

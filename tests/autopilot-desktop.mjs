@@ -96,10 +96,13 @@ try{
  await wait('已核对 2 项基准')
  await writeFile(path.join(project,'test_zero.py'),'from price import price\ndef test_zero():\n    assert price(0)==0\n')
  const quote='订单 0 元应收 0 元；订单 5 元应收 5 元。'
+ const sender=packaged?['--bridge']: [path.join(root,'tracker/cli.mjs')]
+ const receipt=execFileSync(packaged?exe:process.execPath,[...sender,'origin','--project',project,'--session','one','--task','b'],{cwd:project,env:opts,input:quote,encoding:'utf8',timeout:16000})
+ assert.match(receipt,/已|成功/)
  const more=send('Stop','b',{last_assistant_message:'验收用例 test_zero 零元订单应收零元\n【本轮需求】\n'+quote+'\n【需求结束】'})
  assert.equal(more.decision,'block')
  assert.match(more.reason,/1 个样例/)
- await wait('会话引文，未核实原文','.demandAudit')
+ await wait('发送端原文与引文一致','.demandAudit')
  await p.locator('.demandAudit summary').click()
  await wait('未匹配断言','.demandAudit')
  assert.equal(await p.locator('.demandSource').textContent(),quote)

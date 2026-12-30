@@ -1,12 +1,31 @@
 // A project grant belongs to the native process. A separate review is created
 // from each clean suite, so a repair allowance can never carry to another task.
+import {validOrigin} from '../tracker/bridge.mjs'
+import {demand} from './demand.mjs'
 import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
 export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
  const sessions=new Set(),seen=new Set(),ignored=new Set(),turns=new Set()
  const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
- const clearTurns=()=>{for(const key of turns)limit(ignored,key);turns.clear()}
+ // Optional sender notices are inert. They never create a turn, authorize
+ // execution or replace the direct prompt. Consume once, on an exact Stop.
+ const origins=new Map()
+ function forget(turn){
+  const entry=origins.get(turn)
+  if(!entry)return
+  origins.delete(turn)
+  clearTimeout(entry.timer)
+  entry.cancel?.()
+ }
+ function clearTurns(){
+  for(const [key,item] of origins){
+   if(!item.probe)limit(ignored,key)
+   forget(key)
+  }
+  for(const key of turns)limit(ignored,key)
+  turns.clear()
+ }
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
@@ -17,7 +36,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const pending=new Set()
  function hold(message){
   if(!alive())return
-  ready=false;current=null
+  clearTurns();ready=false;current=null
   tell('attention',message)
  }
  function fail(){hold('未能安全核对当前版本，已停止自动处理。请检查工程测试与项目授权。')}
@@ -68,7 +87,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  }
  async function begin(useExisting=true){
   if(!alive()||reloading||current&&!current.dormant())return
-  serial++;current=null;ready=false
+  clearTurns();serial++;current=null;ready=false
   const token=serial
   tell('preparing','正在核对工程、测试环境和上一次通过记录。')
   reloading=(async()=>{
@@ -87,9 +106,62 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   })().catch(fail).finally(()=>{reloading=null})
   return reloading
  }
+ // Reserve the slot before any async checks. Stop can wait for a body
+ // already being checked, never for a client that only sent a preflight.
+ function receiveOrigin(event,turn){
+  const active=current
+  const eligible=()=>source==='codex'&&event.taskId&&sessions.has(event.sessionId)&&alive()&&
+   ready&&active===current&&active?.dormant()&&!ignored.has(turn)&&!turns.has(turn)
+  if(!eligible()||pending.has(turn)||typeof event.probe!=='boolean')return false
+  const prior=origins.get(turn)
+  if(event.probe){
+   if(prior||origins.size>=16||event.text)return false
+  }else{
+   // The tracker binds its one-use ticket to the IPC caller. Recheck that
+   // this review is still the one that admitted the body's preflight.
+   if(!prior?.approved||prior.expires<=Date.now())return false
+   forget(turn)
+   if(!validOrigin(event.text))return false
+  }
+  const item={probe:event.probe}
+  origins.set(turn,item)
+  item.ready=(async()=>{
+   const cancelled=new Promise(resolve=>{item.cancel=()=>resolve(false)})
+   // Finish before the tracker's receipt callback timeout (2400 ms).
+   const timer=setTimeout(item.cancel,2000)
+   try{
+    if(!await Promise.race([checkConnection(),cancelled])||origins.get(turn)!==item||!eligible())return false
+    if(item.probe){
+     if(pending.has(turn))return false
+     item.approved=true
+    }else{
+     const entry=demand(event.text,'sender')
+     if(!entry)return false
+     item.entry=entry
+    }
+    const ttl=item.probe?5000:20*60*1000
+    item.expires=Date.now()+ttl
+    item.timer=setTimeout(()=>{
+     if(origins.get(turn)!==item)return
+     if(!item.probe)limit(ignored,turn)
+     forget(turn)
+    },ttl)
+    item.timer.unref?.()
+    return true
+   }catch{return false}
+   finally{
+    clearTimeout(timer)
+    item.cancel=null
+    if(!item.expires&&origins.get(turn)===item)forget(turn)
+   }
+  })()
+  return item.ready
+ }
  async function feedback(event){
   if(!alive()||event.source!==source||event.worktree!==checked.worktree||!event.sessionId)return null
   const turn=event.taskId?JSON.stringify([event.sessionId,event.taskId]):event.sessionId
+  if(event.type==='origin')return receiveOrigin(event,turn)
+  if(event.type==='prompt'||event.type==='error')forget(turn)
   if(event.type==='error')limit(ignored,turn)
   if(event.type==='stop'&&ignored.has(turn))return null
   if(event.type==='prompt'&&event.taskId&&ignored.has(turn)&&!turns.has(turn))return null
@@ -109,15 +181,24 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   if(event.type==='stop'&&ignored.has(turn))return null
   const active=current
   const key=event.type==='stop'&&event.taskId&&JSON.stringify([event.sessionId,event.taskId,event.stopHookActive,event.text?.slice(-120)])
-  if(key&&(seen.has(key)||pending.has(key)))return null
-  if(key)pending.add(key)
+  if(key&&(seen.has(key)||pending.has(turn)))return null
+  if(key)pending.add(turn)
   try{
-   if(!await checkConnection()){
+   const receipt=key&&origins.get(turn)
+   if(receipt&&!receipt.probe&&!await receipt.ready)return null
+   if(!alive()||active!==current||(key&&ignored.has(turn)))return null
+   const connected=await checkConnection()
+   if(!alive()||active!==current||(key&&ignored.has(turn)))return null
+   if(!connected){
     current=null;serial++;abort();hold('通知配置已更改，请核对后重新授权。')
     return null
    }
-   if(!alive()||active!==current)return null
-   const response=await active.feedback(event)
+   if(receipt&&!receipt.probe&&origins.get(turn)!==receipt)return null
+   if(receipt?.entry&&Date.now()>=receipt.expires){
+    forget(turn);limit(ignored,turn);return null
+   }
+   if(key)forget(turn)
+   const response=await active.feedback(event,receipt?.entry)
    if(event.type==='prompt'&&response?.hookSpecificOutput&&active===current){
     ignored.delete(turn);limit(turns,turn)
    }else if(event.type==='prompt'&&/^【验收助手(?:反馈 |补测】)/.test(event.text)&&active===current&&!active.dormant()){
@@ -131,12 +212,12 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
     if(seen.size>150)seen.delete(seen.values().next().value)
    }
    return alive()?response:null
-  }finally{if(key)pending.delete(key)}
+  }finally{if(key)pending.delete(turn)}
  }
  const controller={
   begin,feedback,observe:state=>current?.observe(state),
   status:()=>last,stopRound:()=>current?.stop(),busy:()=>!!reloading||!!(current&&!current.dormant()),
-  stop:()=>{closed=true;serial++;current?.stop();current=null;abort();ready=false}
+  stop:()=>{clearTurns();closed=true;serial++;current?.stop();current=null;abort();ready=false}
  }
  return controller
 }

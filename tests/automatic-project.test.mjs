@@ -624,3 +624,36 @@ test('转交的实体引文可能已变形，执行之前暂停；直接提交�
   }
  }
 })
+
+test('发送端当前轮回执需要项目会话与真实文件，逐字比较，原文不进入补测反馈',async t=>{
+ for(const mode of ['same','changed','missing','read','wrong','direct']){
+  const f=await fixture(t,{steps:[{names:first,byFile:true}]})
+  await f.mode.begin()
+  const origin='订单 50 元应收 0 元。'
+  const key=mode==='wrong'?{taskId:'different'}:{}
+  assert.ok(!await f.event('origin','',{probe:true}))
+  await f.start()
+  assert.equal(await f.event('origin','',{probe:true,...key}),true)
+  assert.equal(await f.event('origin',mode==='read'?'只解释，不改文件。':origin,{probe:false,...key}),true)
+  assert.equal(f.review.length,0)
+  assert.equal(f.calls.length,0)
+  if(mode==='direct')assert.ok(await f.prompt('订单刚好五十元免运费。'))
+  await f.add('test_first')
+  const quoted=mode==='changed'?'订单 50 元应收 1 元。':origin
+  const body=summary('test_first')+(mode==='missing'?'':'\n【本轮需求】\n'+quoted+'\n【需求结束】')
+  const reply=await f.event('stop',body)
+  assert.equal(reply,null)
+  if(mode==='read'){assert.equal(f.calls.length,0);continue}
+  const last=f.review.at(-1)
+  if(mode==='changed'){
+   assert.equal(last.request.comparison,'changed')
+   assert.equal(last.phase,'review')
+   assert.equal(f.calls.length,0)
+   assert.equal(f.saved.length,0)
+  }else{
+   assert.equal(last.request.origin,mode==='wrong'?'relay':mode==='direct'?'direct':'sender')
+   if(mode==='same'||mode==='missing')assert.equal(last.request.comparison,mode==='same'?'same':'unavailable')
+   assert.equal(f.calls.length,1)
+  }
+ }
+})

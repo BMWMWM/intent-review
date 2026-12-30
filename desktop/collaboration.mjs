@@ -1,6 +1,6 @@
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
-import {demand,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
+import {demand,matchOrigin,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
 import {businessIntent} from './intent.mjs'
 import {randomBytes} from 'node:crypto'
 import {SaxesParser} from 'saxes'
@@ -126,6 +126,7 @@ export function autoGuidance(repair){
   '本项目已启用本机自动验收。这条规则适用于本会话每一轮独立的业务需求，用户只要说明业务现象、约束或希望得到的结果，就应主动检查遗漏场景。无需用户提到测试、验收、实现或修复。先区分实际需求和单纯咨询。普通问答、解释、方案讨论、评审和文档工作不改代码。尊重本轮的只读、暂停和其他限制。要求不清楚时先澄清。',
   '对明确的业务任务，阅读相关源码和已有用例，以用户的业务预期为准，先为遗漏场景补写独立可运行的回归断言。覆盖用户提到的正常、边界和反例。优先新建独立测试文件，沿用项目许可证头。明确列出的输入输出样例优先用独立的直接相等断言，直接比较期望值和业务调用结果，不用间接辅助方法。使用简短且全局唯一的英文方法名，每个场景一个普通方法，避免参数化名称和动态显示名。不删除、修改或跳过现有测试，不更改配置、脚本、样本，不根据现状倒推预期。',
   '若已有接口足以表达要求，先只补写断言，保留原实现等本机助手反馈。全新接口无法编译时，可按用户要求完成必要的新功能并附断言。除非用户另有明确要求，不自行启动测试，不提交或发布。新增后简述业务依据，并在最终回复中每条单列一行“验收用例 方法名 中文业务预期”，本机助手会自动执行。若只有业务代码变动且仍需补写断言，在最终回复单独一行写“已更新业务实现，尚缺对应断言”。未发生相应改动不要输出这些说明。',
+  '涉及角色、额度、审批、状态或权限时，把每个判断的前提和结果写在同一测试方法中，直接给出真实角色、动作前的数量、业务状态和执行调用。尽量不用隐藏条件的测试辅助函数。允许操作与应否发出通知等副作用要分别断言。',
   quoteGuidance,
   repair?'用户已在本机允许每轮至多一次针对新增断言失败的业务修复。收到验收助手的实际失败反馈后，结合当前需求确认原因再最小修改，只改相关实现，不动测试和环境。后续由助手自动复验。遇到预期不明或本轮用户另有限制则停止。':'此项目仅允许自动补测，不根据反馈改业务实现。'
  ].join('\n')
@@ -234,10 +235,12 @@ ${marker}`
   const results=added.map(({name,status})=>({name,failed:status==='failure',...(descriptions.get(name)?{description:descriptions.get(name)}:{})}))
   const failures=added.filter(c=>c.status==='failure')
   const shown={...brief,tests,results,receipt:outcome}
+  if(automatic&&request){
+   audit=await inspectDemand(request,project,{...baseline,originalTests:prior},outcome,added)
+   guard()
+  }
   if(!failures.length){
    if(automatic&&request){
-    audit=await inspectDemand(request,project,{...baseline,originalTests:prior},outcome,added)
-    guard()
     const ask=!extraRound&&!nudge&&coverageReply(audit)
     if(ask&&feedbackJSON('stop',ask)!=='{}'){
      checkpoint=outcome
@@ -250,6 +253,7 @@ ${marker}`
    }
    return inform('complete',audit?.rows.some(r=>r.state!=='evidence')?'已执行的用例全部通过，仍有需求待核对。':'新增用例全部通过，无需修改业务代码。',shown)
   }
+  if(audit?.rows.some(r=>r.state==='conflict'))return inform('review','已通过的断言与需求判断方向不一致，已停止自动修复。',shown)
   if(!allowRepair||e.stopHookActive&&!nudge&&!extraRound)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
   const names=failures.slice(0,6).map(c=>c.name).join('、')
   const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。
@@ -276,7 +280,9 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   if(again.length!==added.length||added.some(c=>!again.find(x=>x.id===c.id)))throw Error('修复后测试集合发生变化，不能确认通过。')
   const clean=result.exitCode===0&&!suite.counts.failed&&!suite.counts.errors
   if(automatic&&clean&&request){
+   const previous=audit?.risks
    audit=await inspectDemand(request,project,{...baseline,originalTests:prior},result,again)
+   if(previous?.length)audit.previousRisks=previous
    guard()
   }
   inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
@@ -297,7 +303,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   timer=setTimeout(()=>void verify().catch(fault),delay)
   timer.unref?.()
  }
- async function feedback(e){
+ async function feedback(e,sent){
   if(!active()||!owns(e))return null
   if(automatic&&e.type==='session')return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:guidance}}
   if(e.type==='prompt'&&e.text.includes(guidance)){
@@ -353,7 +359,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
      // Some desktop clients deliver a Stop without a user prompt. A bare
      // status cannot request work. Require new tests AND a matching summary.
      const candidate=started(e.sessionId)?demand(originalReply,'relay'):null
-     if(candidate&&businessIntent(candidate.text)==='read')return null
+     if(sent&&businessIntent(sent.text)==='read'||candidate&&businessIntent(candidate.text)==='read')return null
      const claimed=changesReported(e.text)
      const missing=started(e.sessionId)&&reportsImplementation(e.text)
      if(!claimed&&!missing)return null
@@ -361,7 +367,11 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
      if(phase!=='armed')return null
      const changes=diff(baseline.files,state.files)
      if(changes.some(testSource)?!claimed:!missing||!changes.length||!changes.every(n=>implementation(n)&&state.files[n]))return null
-     request=candidate
+     request=matchOrigin(sent,candidate)
+     if(request?.comparison==='changed'){
+      inform('review','发送端原文与会话引文不一致，未运行工程或请求修复。请核实转交时的文字变化。')
+      return null
+     }
      if(ambiguousRelay(request)){
       inform('review','会话引文中的字符可能被转义，已暂停执行和修复。请先对照原文核实新增断言。')
       return null

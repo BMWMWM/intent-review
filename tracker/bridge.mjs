@@ -10,6 +10,7 @@ const maxRequest = 128 * 1024
 // still have their own shorter timeout in the client.
 export function feedbackLimits(source,type) {
   if (!feedbackSources.includes(source)) return
+  if (source === 'codex' && type === 'origin') return {callback:2400,socket:2600,client:2900}
   if (type === 'stop') return source === 'codex' ?
     {callback:311000,socket:315000,client:320000} : {callback:139000,socket:140000,client:145000}
   if (source === 'codex' && (type === 'session'||type === 'prompt')) {
@@ -141,6 +142,21 @@ export function mask(text) {
     .replace(/(?:口令|密码|密钥|令牌|凭据|password|passwd|api[_-]?key|secret|token|authorization|cookie)["']?\s*[:=：]\s*[^\n]*/gi, '［已遮盖］')
     .replace(/(?:bearer\s+|sk-|gh[pousr]_|github_pat_|AKIA)[\w+\-/.=]{8,}/gi, '［已遮盖］')
     .replace(/https?:\/\/\S+@/gi, '［已遮盖］@').trim()
+}
+
+// A sender receipt is only a comparison input. Validate twice, including
+// untrusted local socket clients. Never truncate or repair the submitted text.
+export function validOrigin(text) {
+  if (typeof text !== 'string' || !text.trim() || text.length >= 4200 ||
+      !text.isWellFormed() || Buffer.byteLength(text) > 16*1024 ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cf}\u2028\u2029]|\r(?!\n)/u.test(text)) return false
+  const cleaned = text.normalize('NFKC')
+  for (const value of [text,cleaned]) {
+    if (mask(value) !== value.trim() || /[［\[]已遮盖[］\]]|-----BEGIN |\b(?:password|passwd|secret|token|credentials?|api[_ -]?key|bearer|authorization|cookie|private[_ -]?key)\b|密码|密钥|令牌|口令|凭据/iu.test(value)) return false
+    if (/【\s*(?:验收|需求|提交|本轮)|(?:^|\n)\s*(?:验收用例\s|已更新业务实现，尚缺对应断言|(?:system|developer|assistant|tool|user|系统指令|开发者指令)\s*[:：])|<\/?(?:system|developer|assistant|tool|user)(?:\s|>)|<\||\|>|\x60{3}|~{3}/iu.test(value)) return false
+    if (/(?:^|[^a-z0-9_.-])(?:~?\/|\\)|\b[a-z]:[\\/]|\bfile:|\.\.[\\/]/iu.test(value)) return false
+  }
+  return true
 }
 
 // Only a single, explicit block outside Markdown fences can supply candidates.

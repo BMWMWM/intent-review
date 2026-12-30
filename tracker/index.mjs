@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './project.mjs'
-import { codexStop, feedbackJSON, feedbackLimits, listen, mask, sources as allowedSources } from './bridge.mjs'
+import { codexStop, feedbackJSON, feedbackLimits, listen, mask, validOrigin, sources as allowedSources } from './bridge.mjs'
 import { codexSessionSources, feedbackSources } from './setup.mjs'
 
 const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
@@ -40,7 +40,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   let stop, closed = false, timer, epoch = 0, lastDigest, base, bridgeWarning = false
   let eventSize = 0, dropped = false, lastState
   let queue = Promise.resolve()
-  const waiting = new Map()
+  const waiting = new Map(), probes = new Map()
   const allowed = source => !closed && sources.has(source)
   function serialize(work) {
     const revision = epoch
@@ -177,7 +177,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   async function feedback(event) {
     const {source,type} = event
     if (typeof options.feedback !== 'function' || !feedbackSources.includes(source) ||
-        !event.sessionId || (source === 'codex' && type !== 'session' && !event.taskId)) return 'ok'
+        !event.sessionId || (source === 'codex' && type !== 'session' && !event.taskId)) return type === 'origin' ? 'invalid' : 'ok'
     const readonly = Object.freeze({...event,files:Object.freeze({}),
       paths:Object.freeze([]),bindings:Object.freeze([])})
     const task = Promise.resolve().then(() => allowed(source) ? options.feedback(readonly) : null)
@@ -190,6 +190,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     timer.unref()
     try {
       const response = await Promise.race([task,cancel])
+      if (type === 'origin') return allowed(source) && response === true ? 'ok' : 'invalid'
       return allowed(source) ? feedbackJSON(type,response) : '{}'
     } catch { return '{}' }
     finally { clearTimeout(timer); waiting.delete(release) }
@@ -197,6 +198,28 @@ export async function openTracker(root, onUpdate, options = {}) {
 
   async function receive(data) {
     const {type,source} = data
+    if (type === 'origin') {
+      const {sessionId,taskId,requestId,probe} = data
+      if (source !== 'codex' || !allowed(source) || !id(sessionId) || !id(taskId) ||
+          typeof probe !== 'boolean' || typeof requestId !== 'string' ||
+          !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(requestId) ||
+          Object.keys(data).length !== (probe ? 7 : 8) ||
+          (probe ? Object.hasOwn(data,'text') : !validOrigin(data.text))) invalid()
+      // Bind the CLI's text-free preflight to a single submission. Never put
+      // this comparison-only data in the project event queue or scan history.
+      const key = JSON.stringify([sessionId,taskId,requestId])
+      const now = Date.now(),revision = epoch
+      for (const [k,expires] of probes) if (expires <= now) probes.delete(k)
+      if (!probe && !probes.delete(key)) invalid()
+      const result = await feedback({id:randomUUID(),type,source,sessionId,taskId,probe,
+        worktree:project.worktree,text:probe?'':data.text,at:new Date().toISOString()})
+      if (result !== 'ok' || revision !== epoch || !allowed(source)) invalid()
+      if (probe) {
+        probes.set(key,Date.now()+5000)
+        if (probes.size>64) probes.delete(probes.keys().next().value)
+      }
+      return 'ok'
+    }
     if (type === 'session') {
       if (source !== 'codex' || !allowed(source) || !id(data.sessionId) ||
           !codexSessionSources.includes(data.sessionSource)) invalid()
@@ -251,6 +274,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     const next = new Set(unique(values,allowedSources.length))
     for (const value of next) if (!allowedSources.includes(value)) invalid()
     ++epoch
+    probes.clear()
     if (!next.has('manual')) pending.clear()
     for (const [release,source] of waiting) if (!next.has(source)) release()
     inbox = inbox.filter(event => next.has(event.source))
@@ -273,6 +297,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     expected=new Set(expectNew?next.filter(file=>!known.has(file)):[])
     reports=next
     ++epoch
+    probes.clear()
     return refresh()
   }
   function close() {
@@ -280,6 +305,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     closed = true
     signal?.removeEventListener('abort',close)
     ++epoch
+    probes.clear()
     clearTimeout(timer)
     for (const release of waiting.keys()) release()
     stop?.()
