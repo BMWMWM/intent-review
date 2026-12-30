@@ -47,7 +47,7 @@ try{
  await writeFile(path.join(proj,'orders.js'),'export const rows=7;')
  await sync();await wait('需复验')
  await screen('changed')
- await action('sources')
+ await action('sources');await action('advanced')
  await p.check('input[value=manual]');await p.check('input[value=claude]');await p.check('input[value=qwen]');await p.check('input[value=cursor]');await p.check('input[value=codex]');await action('allow');await wait('5 个事件来源')
  console.log('项目选择、真实文件变动、界面绑定、失败、通过、过期均通过')
  relay(['prompt'],'空白时禁用按钮。');await wait('收到 1 条开发指令')

@@ -45,7 +45,7 @@ for(const [key,title] of [['text','改稿校对助手'],['code','编程验收助
    await cp(path.join(root,'examples','订单导出'),proj,{recursive:true})
    const choose=file=>app.evaluate(({dialog},f)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[f]})},file)
    await choose(proj);await click('project');await click('continue');await wait('正在跟踪')
-   await click('sources');await p.check('input[value=manual]');await click('allow');await wait('1 个事件来源')
+   await click('sources');await click('advanced');await p.check('input[value=manual]');await click('allow');await wait('1 个事件来源')
    const bridge=spawnSync(executablePath,['--bridge','prompt','--project',proj],{cwd:proj,env,input:'导出保留部门筛选',encoding:'utf8',timeout:15000})
    assert.equal(bridge.status,0,'本机事件接入失败')
    await wait('收到 1 条开发指令')

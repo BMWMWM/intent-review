@@ -185,7 +185,7 @@ test('只生成项目异步配置，正确处理带引号和空格的目录', ()
     const {hooks} = JSON.parse(setup(source,"/tmp/甲 ' 乙","'/应用' --bridge"))
     const item = hooks.UserPromptSubmit[0].hooks[0]
     assert.equal(item.async,true)
-    assert.equal(item.command,"'/应用' --bridge hook --source " + source + " --project '/tmp/甲 '\\'' 乙'")
+    assert.equal(item.command,"('/应用' --bridge hook --source " + source + " --project '/tmp/甲 '\\'' 乙') >/dev/null 2>&1 || :")
     assert.ok(hooks.StopFailure)
   }
 })
