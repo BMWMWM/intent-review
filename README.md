@@ -5,14 +5,18 @@
 - **改稿校对助手**　对照原稿、改稿和修改要求，发现数字、条件、责任人和承诺的变化。可以只恢复改错的一处。
 - **编程验收助手**　把开发要求与实际测试结果对应起来，找出失败、漏测或改代码后需要重跑的项目。
 
-## 编程验收助手 v0.4.0
+## 编程验收助手 v0.5.0
 
-在原来的编程工具里说“导出保留部门筛选”，助手可以把它整理成验收清单，列出准备条件、操作和预期结果。有可信测试时，还能在代码变化后自动重跑。**只有新报告中的关联用例与当前受测版本对得上，才会显示已验证。**
+已有测试全部通过，恰好满 100 元的订单却没有打折。打开项目，点 **源码分析**，看看已有测试是否直接检查过这个临界值。若方法文档明确写了“100 元应减 10 元”，可以据此生成测试，再用 **工程测试** 和原有用例一起运行。
+
+**分析只在本机读取源码，不执行项目，也不上传源码。** 静态线索不能证明测试覆盖率。写入新测试和运行工程分别确认，只有实际取得与当前受测版本相符的新报告后，才会更新关联要求的验证结果。
 
 先点 **选择项目**，打开项目根目录。Mac 和 Windows 都能点 **添加要求** 粘贴原文。Mac 上想直接接收 Codex 等工具的新指令，可先按[接入步骤](docs/code-guide.md#connect)完成项目授权和客户端审核。
 
 | 现在想做什么 | 在助手中怎么选 |
 | --- | --- |
+| 查找现有测试可能漏掉的情况 | 点 **源码分析**，按来源文件和关键词筛选。先查 **待核对场景**，再到 **可生成测试** 核对有明确预期的例子。[试一次边界检查](docs/code-guide.md#analysis) |
+| 运行项目原有的测试套件 | 点 **工程测试**，选择检测到的 pytest、Maven 或 Gradle，核对环境与报告路径后再授权。[准备本机环境](docs/code-guide.md#framework) |
 | 先把对话整理成可检查的要求 | **对话验收 → 仅自动整理**。明确的新要求会加入清单，歧义、替换和撤回留给你核对。此操作不授予测试运行权限。 |
 | 项目已有可运行的测试 | **对话验收 → 开启自动验收**。没有唯一推荐时点 **选择其他入口**。核对脚本、运行环境和报告路径，再允许自动运行。 |
 | 只有业务函数，还没有测试 | 用“`discount.py 的 payable(100) 应返回 80`”这样的句子写明输入和预期。确认清单后点 **生成可执行测试**，分别确认创建文件和运行测试。 |
@@ -22,7 +26,7 @@
 
 **从旧版升级**　先复制要保留的记录，完全退出旧版，在原位置替换编程验收助手。重新选择原项目，在 **接入工具** 检查 Codex。看到“需要更新”时点 **更新配置 → 确认接入**，回到 Codex 重新审核变更的结束通知，再开新对话。手工添加的通知请按[接入说明](tracker/README.md)自行核对。改稿校对助手无需更换。
 
-[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/intent-code-macos-arm64.zip)
+[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/intent-code-macos-arm64.zip)
 
 ## 下载安装
 
@@ -31,9 +35,9 @@
 | 应用 | Mac · Apple 芯片 | Windows · x64 | 图文说明 |
 | --- | --- | --- | --- |
 | 改稿校对助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-windows-x64.zip) | [如何核对和恢复文稿](docs/text-guide.md) |
-| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
+| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
 
-[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/examples-multilang.zip) · [版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.4.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/SHA256SUMS.txt)
+[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/examples-multilang.zip) · [版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.5.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/SHA256SUMS.txt)
 
 1. **Mac** 使用 Apple 芯片和 macOS 13 或以上版本。双击 ZIP 解压，打开同名应用。需要接入编程客户端时，先把应用移到固定位置，避免以后配置路径失效。
 2. **Windows** 右键选择“全部解压”。打开解压后的文件夹，运行同名 `.exe`，保留旁边的文件和目录。
@@ -54,11 +58,13 @@
 
 ## 试一次编程验收
 
-**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
+**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
 
 **想验证修复是否有效？** 按[订单练习教程](docs/code-guide.md)在副本里登记三条要求，授权运行推荐的 `运行.mjs`。看到两项通过、一项失败后，把 `订单.mjs` 中的 `const selected = orders` 改成 `const selected = filter(dept)`。保存后等自动复验，预期三项都通过。桌面包自带 Node.js。
 
-**想从零生成测试？** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.4.0/examples-multilang.zip)，单独打开 [Python 折扣](examples/Python折扣/) 或 [Java 运费](examples/Java运费/) 文件夹。复制练习说明中的三行要求，看看恰好满 100 元能否减 20 元、恰好满 50 元是否包邮。分别需要本机 Python 3 或 JDK 11 及以上版本。
+**想找到已有测试漏掉的临界值？** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.5.0/examples-multilang.zip)，单独打开 [Maven 阶梯折扣](examples/Maven阶梯折扣/) 或 [Gradle 配送费](examples/Gradle配送费/) 的副本。先跑原有测试，再生成文档中写明的临界值测试，最后改一行代码复验。需要本机 JDK 17 及以上版本和相应构建工具，运行时可能联网下载依赖。
+
+**想从零生成测试？** 合集中的 [Python 折扣](examples/Python折扣/) 和 [Java 运费](examples/Java运费/) 只带一个业务文件和三行可粘贴的要求。分别需要本机 Python 3 或 JDK 11 及以上版本，适合先体验单文件测试。
 
 接入开发工具是可选项。Mac 版可按项目启用 Claude Code、Qwen Code、Codex、Cursor 桌面端或本机命令行。其他客户端可用选区、粘贴或报告导入。Windows 版支持本地项目和报告跟踪，暂不接收客户端事件。[查看接入范围和停用方法](tracker/README.md)
 
@@ -68,7 +74,7 @@
 - **本机留存。** 默认关闭项目会清空本轮材料。点 **运行与留存 → 开启本机留存** 可为每个项目保留一份摘要，含每项最近 15 条结果。重开时可恢复原关联报告的只读跟踪，运行需重新授权。想暂时用空清单，选 **对话验收 → 保留历史，另开一轮**。30 天未更新的摘要在启动或下次读取时清理。原始对话、手工备注、完整报告和运行授权不存入摘要。
 - **保护资料。** 默认不读取历史会话、剪贴板历史或整台电脑。只选择允许读取的项目和文本。文件名过滤及内容遮盖无法识别所有敏感信息，请先脱敏。
 - **按需启用模型。** 本地规则可以独立工作。只有在设置中选择本机 Ollama 后，主动点击模型功能才会向该服务提交当次材料。请确认本机服务可信且已关闭云端功能。
-- **理解验证范围。** 自动验收仅自动关联符合条件的唯一同名用例。等待开发工具结束时，15 秒没有新变化，助手会按文件快照复验。请核实测试实际检查的内容。Python 标准单元测试可按单个文件运行，Maven、Gradle 和 pytest 仍由你自行运行。[支持的入口和报告](docs/code-guide.md#runtimes)
+- **理解验证范围。** 普通自动验收只自动关联符合条件的唯一同名用例。等待开发工具结束时，15 秒没有新变化，助手会按文件快照复验。请核实测试实际检查的内容。使用其他框架、自定义命令或特殊环境的项目，可自行运行并导入 JUnit XML。[支持的入口和报告](docs/code-guide.md#runtimes)
 
 ## 从源码运行
 

@@ -2,7 +2,7 @@
 
 订单满 50 元免运费，不满 50 元收 6 元运费。括号里是订单金额，返回值是运费，单位都是元。
 
-1. 准备好 JDK 11 或更高版本，用[编程验收助手 v0.4.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.4.0)单独打开含 `Shipping.java` 的练习副本。点 **添加要求**，粘贴下面三行。
+1. 准备好 JDK 11 或更高版本，用[编程验收助手 v0.5.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.5.0)单独打开含 `Shipping.java` 的练习副本。点 **添加要求**，粘贴下面三行。
 
 ```text
 Shipping.java 的 fee(49) 应返回 6

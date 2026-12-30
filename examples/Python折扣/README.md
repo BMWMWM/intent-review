@@ -2,7 +2,7 @@
 
 订单满 100 元立减 20 元，不满 100 元按原价支付。括号里是订单金额，返回值是实际应付金额，单位都是元。
 
-1. 准备好本机 Python 3，用[编程验收助手 v0.4.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.4.0)单独打开含 `discount.py` 的练习副本。点 **添加要求**，粘贴下面三行。
+1. 准备好本机 Python 3，用[编程验收助手 v0.5.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.5.0)单独打开含 `discount.py` 的练习副本。点 **添加要求**，粘贴下面三行。
 
 ```text
 discount.py 的 payable(99) 应返回 99
