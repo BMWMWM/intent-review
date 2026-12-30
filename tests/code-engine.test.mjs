@@ -186,7 +186,8 @@ test('C19 C20 异常报告拒绝实体、空明细、超长和过多用例',()=>
   assert.throws(()=>parseJUnit('<!ENTITY a "b"><testsuite/>',Parser))
   assert.throws(()=>parseJUnit('x'.repeat(2097153),Parser))
   assert.throws(()=>parseJUnit('<testsuite/>',fixtureParser([])))
-  assert.throws(()=>parseJUnit('<testsuite/>',fixtureParser(Array.from({length:1001},(_,i)=>[String(i)]))))
+  assert.equal(parseJUnit('<testsuite/>',fixtureParser(Array.from({length:5000},(_,i)=>[String(i)]))).cases.length,5000)
+  assert.throws(()=>parseJUnit('<testsuite/>',fixtureParser(Array.from({length:5001},(_,i)=>[String(i)]))))
 })
 
 test('显式命令行登记保留登记时间，直接导入不能虚构测试开始时间',{skip:!process.getuid},async t=>{

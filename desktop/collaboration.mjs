@@ -40,7 +40,7 @@ export function suiteOf(receipt){
   if(depth===2&&tag.name==='testcase'){
    const {name='',classname=''}=tag.attributes
    current={id:JSON.stringify([classname,name]),name,group:classname,status:'pass'}
-   if(!name||name.length>512||classname.length>180||rows.length>=1000)invalid()
+   if(!name||name.length>512||classname.length>180||rows.length>=5000)invalid()
    rows.push(current);return
   }
   if(depth===3&&current?.status==='pass'&&['failure','error','skipped'].includes(tag.name)){current.status=tag.name;return}

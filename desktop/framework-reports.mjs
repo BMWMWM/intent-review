@@ -12,7 +12,7 @@ class ReportError extends Error {}
 const fail=message=>{throw new ReportError(message)}
 const invalid=()=>fail('测试报告不是可核对的 JUnit XML，请检查格式、用例状态和编码。')
 const unsafe=()=>fail('报告路径不安全或已变化，请检查链接、嵌套项目及目录权限。')
-const limit=()=>fail('报告超出限制。请将本轮报告控制在 2 MB、1000 个用例以内。')
+const limit=()=>fail('报告超出限制。单份和汇总报告最多 2 MB，共 5000 个用例，原始文件合计最多 16 MB。')
 const guard=signal=>{if(signal?.aborted)fail('本次报告核对已取消。')}
 const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino
 const stamp=s=>[s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join(':')
@@ -202,7 +202,7 @@ function parse(xml,out){
   parser.on('closetag',()=>{
     const f=stack.pop(),parent=stack.at(-1)
     if(f.name==='testcase'){
-      if(out.cases.length>=1000)limit()
+      if(out.cases.length>=5000)limit()
       parent.counts.tests++
       if(f.mark)parent.counts[marks[f.mark]]++
       out.cases.push(f)
@@ -250,7 +250,7 @@ export async function collectReports(root,kind,startedAtMs,options={}){
       const current=files.get(name)
       if(previous.stamps.get(name)===stamp(current)||current.mtimeMs<startedAtMs-1||
         current.mtimeMs>endedAtMs+1||current.ctimeMs>endedAtMs+1)continue
-      if((bytes+=current.size)>2*MiB)limit()
+      if((bytes+=current.size)>16*MiB)limit()
       const report=await read(project,name,current,signal)
       if(previous.hashes.has(report.hash))continue
       const priorCount=out.cases.length

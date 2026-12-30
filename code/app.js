@@ -897,7 +897,7 @@ function renderDetail(r){
 function reportsView(){
  const r=currentReport()
  const top=`<div class="surface pad"><div class="row"><div><h2>运行结果</h2><small>只有版本和用例可核对时，才更新需求的验证状态。</small></div>${project?`<div class="actions">${btn('watch',project.watchReports.length?'更换跟踪报告':'跟踪项目报告','file-search','soft')}${project.watchReports.length?btn('unwatch','停止跟踪','','tiny'):''}</div>`:''}</div>`
- if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 1000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
+ if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 5000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
  const issues=r.cases.filter(c=>c.state!=='无失败标记'),failed=r.cases.filter(c=>['未通过','执行错误'].includes(c.state))
  const list=issueOnly?issues:r.cases
  return top+`<div class="row sheethead"><div class="fill"><b>${safe(tLabel(r.path))}</b><small>${safe(r.kind)} · ${stamp(r.mtimeMs)} · ${r.cases.length} 条记录，${failed.length} 条失败或出错。</small></div>${pick('reportPicker',reports.slice().reverse().map(x=>[x.id,tLabel(x.path)+' · '+stamp(x.mtimeMs)]),r.id,'切换运行报告')}</div>
