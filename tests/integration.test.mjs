@@ -178,6 +178,62 @@ integration('兼容 v0.1.0 的四种手动配置，保持原样且不认领',asy
  }
 })
 
+integration('同一路径的旧版 Codex 接入只更新托管的结束通知，升级前后均可单独移除',async t=>{
+  const f=await fixture(t)
+  const custom={hooks:{Stop:[{hooks:[{type:'command',command:'保留原有命令'}]}]},metadata:'保留'}
+  for(const upgrade of [true,false]){
+    await f.write(custom)
+    const receipt=await f.install()
+    delete receipt.template
+    const old=await f.read()
+    old.hooks.Stop[1].hooks[0].async=true
+    await f.write(old)
+    const plan=await f.inspect(receipt)
+    assert.equal(plan.state,'partial')
+    assert.equal(plan.managed,true)
+    assert.match(plan.message,/重新审核/)
+    assert.deepEqual(plan.added,[])
+    assert.deepEqual(plan.updated,['Stop'])
+    assert.deepEqual(await f.read(),old)
+    if(upgrade){
+      const next=await f.install(receipt)
+      const expected=structuredClone(old)
+      expected.hooks.Stop[1].hooks[0].async=false
+      assert.deepEqual(await f.read(),expected)
+      assert.equal((await f.inspect(next)).state,'ready')
+      assert.deepEqual(await f.install(next),next)
+      await f.uninstall(next)
+    }else await f.uninstall(receipt)
+    assert.deepEqual(await f.read(),custom)
+  }
+})
+
+integration('旧版手动 Codex 配置不认领，用户改过的托管命令不覆盖',async t=>{
+  const f=await fixture(t)
+  const old=structuredClone(f.generated)
+  old.hooks.Stop[0].hooks[0].async=true
+  await f.write(old)
+  const plan=await f.inspect()
+  assert.equal(plan.state,'ready')
+  assert.equal(plan.managed,false)
+  assert.equal(await f.install(),null)
+  assert.deepEqual(await f.read(),old)
+  await f.write({hooks:{Stop:old.hooks.Stop}})
+  const partial=await f.install()
+  assert.deepEqual(partial.events,['UserPromptSubmit','Interrupt'])
+  await f.uninstall(partial)
+  assert.deepEqual(await f.read(),{hooks:{Stop:old.hooks.Stop}})
+  await f.write({})
+  const receipt=await f.install()
+  delete receipt.template
+  old.hooks.Stop[0].hooks[0].command+=' # 手工修改'
+  await f.write(old)
+  assert.equal((await f.inspect(receipt)).state,'conflict')
+  await assert.rejects(f.install(receipt))
+  await assert.rejects(f.uninstall(receipt))
+  assert.deepEqual(await f.read(),old)
+})
+
 integration('应用不存在时，通知命令不干扰工具或泄露路径',async t=>{
  const {execFileSync}=await import('node:child_process')
  for(const source of ['codex','claude','qwen']){

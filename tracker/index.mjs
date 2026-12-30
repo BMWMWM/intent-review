@@ -31,6 +31,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   const project = await projectRoot(root)
   signal?.throwIfAborted()
   const cache = new Map(), pending = new Map(), runs = new Map(), events = []
+  let inbox = [], hookRefresh = false
   const interval = options.intervalMs === 0 ? 0 : Math.max(2000,Number(options.intervalMs) || 3000)
   let reports = unique(options.reports ?? [],12)
   let sources = new Set()
@@ -100,8 +101,18 @@ export async function openTracker(root, onUpdate, options = {}) {
     if (closed) return Promise.resolve(undefined)
     const revision = epoch
     return serialize(async guard => {
+      // Only publish notifications covered by a scan started after arrival.
+      // If this scan is cancelled, the next authorized refresh still has them.
+      hookRefresh = false
+      const through = inbox.at(-1)
       const state = await collect(guard)
       guard()
+      if (through) {
+        for (const event of inbox.splice(0,inbox.indexOf(through)+1)) {
+          append({...event,snapshot:state.snapshot})
+        }
+        state.events = events.slice()
+      }
       return publish(state,force)
     }).catch(err => { if (!closed && force && revision === epoch) throw err })
   }
@@ -148,18 +159,28 @@ export async function openTracker(root, onUpdate, options = {}) {
     return confirmed ? 'confirmed' : 'unknown'
   }
 
-  function receive(data) {
+  async function receive(data) {
+    const {type,source} = data
+    if (!allowed(source) || !['stop','prompt','error','begin','change','report'].includes(type)) invalid()
+    if (source !== 'manual' && !['prompt','stop','error'].includes(type)) invalid()
+    const event = {
+      id:randomUUID(),type,source,sessionId:id(data.sessionId),taskId:id(data.taskId),runId:id(data.runId),
+      at:new Date().toISOString(),worktree:project.worktree,snapshot:'',files:{},
+      text:mask(data.text),paths:[],bindings:[],confirmedVersion:false,complete:false
+    }
+    if (type === 'prompt' && !event.text) invalid()
+    if (source !== 'manual') {
+      // Acknowledge the validated event before any filesystem work. Multiple
+      // hooks arriving during the same scan share one subsequent refresh.
+      inbox.push(event)
+      if (inbox.length > 250) { inbox.shift(); dropped = true }
+      if (!hookRefresh) { hookRefresh = true; void refresh(false) }
+      return 'ok'
+    }
     return serialize(async guard => {
-      const {type,source} = data
-      if (!allowed(source) || !['stop','prompt','error','begin','change','report'].includes(type)) invalid()
-      if (source !== 'manual' && !['prompt','stop','error'].includes(type)) invalid()
       const state = await collect(guard)
       guard()
-      const event = {
-        id:randomUUID(),type,source,sessionId:id(data.sessionId),taskId:id(data.taskId),runId:id(data.runId),
-        at:new Date().toISOString(),worktree:project.worktree,snapshot:state.snapshot,files:{},
-        text:mask(data.text),paths:[],bindings:[],confirmedVersion:false,complete:false
-      }
+      event.snapshot = state.snapshot
       let result = 'ok'
       if (type === 'begin' || type === 'report') {
         result = await evidence(data,event,state,guard)
@@ -169,7 +190,7 @@ export async function openTracker(root, onUpdate, options = {}) {
         event.paths = unique(data.paths,80).map(file => relativeName(project,file))
         if (!event.paths.length || event.paths.some(file => !Object.hasOwn(state.files,file))) invalid()
         event.files = Object.fromEntries(event.paths.map(p => [p,state.files[p]]))
-      } else if (type === 'prompt' && !event.text) invalid()
+      }
       append(event)
       publish({...state,events:events.slice()},true)
       return result
@@ -184,6 +205,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     for (const value of next) if (!allowedSources.includes(value)) invalid()
     ++epoch
     if (!next.has('manual')) pending.clear()
+    inbox = inbox.filter(event => next.has(event.source))
     sources = next
     bridgeWarning = false
     if (!next.size && stop) { stop(); stop = undefined }
@@ -213,6 +235,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     sources.clear()
     pending.clear()
     runs.clear()
+    inbox.length = 0
     events.length = 0
     base = lastState = undefined
   }

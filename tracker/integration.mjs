@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, isAbsolute } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { digest, MiB, projectRoot } from './project.mjs'
-import { setup } from './setup.mjs'
+import { hookTemplate, setup } from './setup.mjs'
 
 export const paths = Object.freeze({
   codex: '.codex/hooks.json',
@@ -85,13 +85,17 @@ function parse(bytes) {
 function plan(ctx, snapshot, command, previous, removing) {
   const {source, root, project} = ctx
   const desired = JSON.parse(setup(source,root,command)).hooks
-  const legacy = JSON.parse(setup(source,root,command,true)).hooks
+  const manual = [desired, JSON.parse(setup(source,root,command,true)).hooks]
+  if (source === 'codex') manual.push(JSON.parse(setup(source,root,command,2)).hooks)
   const events = Object.keys(desired)
   if (previous && (previous.source !== source || previous.worktree !== project.worktree ||
+      (previous.template !== undefined && previous.template !== hookTemplate) ||
       typeof previous.command !== 'string' || !Array.isArray(previous.events) ||
       !Array.isArray(previous.created) || !previous.events.every(e => events.includes(e)) ||
       !previous.created.every(e => previous.events.includes(e)))) changed()
-  const old = previous && JSON.parse(setup(source,root,previous.command)).hooks
+  // A v0.2 receipt owns only the exact v0.2 commands it recorded, even if
+  // the application path hasn't changed. Manual entries retain no ownership.
+  const old = previous && JSON.parse(setup(source,root,previous.command,previous.template ?? 2)).hooks
   const data = parse(snapshot.bytes)
   const cursor = source === 'cursor'
   if (cursor && Object.hasOwn(data,'version') && data.version !== 1) invalid()
@@ -101,6 +105,7 @@ function plan(ctx, snapshot, command, previous, removing) {
   if (!object(data.hooks)) invalid()
 
   const added = [], updated = [], owned = [], created = []
+  let manualOldStop = false
   // Whole groups are appended independently. Never claim an existing manual
   // entry, or rewrite a group the user has extended with their own commands.
   for (const event of events) {
@@ -118,11 +123,11 @@ function plan(ctx, snapshot, command, previous, removing) {
             (typeof handler.command !== 'string' || !handler.command.trim())) invalid()
       }
       if (mine && equal(entry,old[event][0])) managed = true
-      else if (!equal(entry,desired[event][0]) && !equal(entry,legacy[event][0])) {
+      else if (!manual.some(template => equal(entry,template[event][0]))) {
         if (handlers.some(h => typeof h.command === 'string' &&
             /\bhook\s+--source\b|--bridge\s+hook\b/.test(h.command))) ambiguous()
         continue
-      }
+      } else if (source === 'codex' && event === 'Stop' && !equal(entry,desired[event][0])) manualOldStop = true
       if (match !== -1) ambiguous()
       match = i
     }
@@ -152,14 +157,18 @@ function plan(ctx, snapshot, command, previous, removing) {
   const complete = !added.length && !updated.length && !versionMissing
   const state = complete ? 'ready' : added.length === events.length ? 'missing' : 'partial'
   const managed = owned.length > 0
-  const message = complete ? (managed ? '项目配置已就绪。' : '已找到匹配的手动配置，无需重复添加。')
+  const message = complete && manualOldStop ? '已保留手动配置。建议手动更新旧版结束通知，并在 Codex 中重新审核。'
+    : complete ? (managed ? '项目配置已就绪。' : '已找到匹配的手动配置，无需重复添加。')
+    : source === 'codex' && updated.includes('Stop') && previous.command === command ?
+      '确认后更新助手添加的结束通知，并补齐缺少的通知。请在 Codex 中重新审核变更项，再新开本地对话。'
     : updated.length ? '助手位置有变化，确认后更新原有命令并补齐缺少的事件。'
     : state === 'partial' ? '已有部分配置，确认后补齐缺少的内容。'
     : snapshot.before ? '确认后追加助手命令，保留已有设置。' : '确认后在当前项目创建配置文件。'
   // If the user replaced the file, stale ownership of an empty file, hooks
   // object or empty event array must not carry over to a fresh installation.
   const receipt = !managed && !added.length ? null : {
-    source, worktree:project.worktree, command, events:events.filter(e=>owned.includes(e)||added.includes(e)),
+    source, worktree:project.worktree, command, template:hookTemplate,
+    events:events.filter(e=>owned.includes(e)||added.includes(e)),
     created, hooksCreated:hooksMissing || (managed && !!previous.hooksCreated),
     fileCreated:!snapshot.before || (managed && !!previous.fileCreated),
     versionAdded:versionMissing || (managed && !!previous.versionAdded)

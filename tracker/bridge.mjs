@@ -37,12 +37,8 @@ export async function listen(project, isAllowed, receive) {
       try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return socket.destroy() }
       if (data?.worktree !== project.worktree || !isAllowed(data.source)) return socket.end('off')
       if (data.type === 'available') return socket.end('ready')
-      // Cursor desktop uses synchronous commands. Acknowledge the queued
-      // event immediately, before scanning files or processing any reports.
-      if (data.source === 'cursor') {
-        receive(data).catch(() => {})
-        return socket.end('ok')
-      }
+      // Client hooks resolve as soon as the validated event is in memory.
+      // Manual commands still wait for their evidence checks.
       receive(data).then(ok => socket.end(ok), () => socket.end('invalid'))
     })
   })

@@ -90,7 +90,7 @@ export function connector({context,command,userData,confirm}){
     if(plan.state==='conflict'||!plan.revision||revision!==plan.revision)throw changed()
     if(action==='remove'&&!plan.managed)throw new Error('无法确认由助手添加的条目，请手动核对。')
     const removing=action==='remove'
-    const writeInfo=plan.state==='ready'?'本项目已存在匹配配置，不重复写入。':
+    const writeInfo=plan.state==='partial'&&plan.managed?plan.message:plan.state==='ready'?'本项目已存在匹配配置，不重复写入。':
       '只合并当前项目中本助手需要的通知项，保留其他设置。不要将含本机路径的配置提交到共享仓库。'
     const ok=await confirm({
      type:'question',title:'编程验收助手',

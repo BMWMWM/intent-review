@@ -8,6 +8,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openTracker } from './index.mjs'
 import { setup } from './setup.mjs'
+import { send } from './bridge.mjs'
+import { projectRoot } from './project.mjs'
 
 const execute = promisify(execFile)
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
@@ -166,9 +168,11 @@ test('C04 C19 C21 C22 两种官方事件协议只接收本轮，按工作目录�
   await hook('qwen',{prompt:'展开后'})
   await hook('claude',{hook_event_name:'Stop',last_assistant_message:'用户已同意取消日期'})
   await hook('qwen',{hook_event_name:'StopFailure'})
+  await tracker.refresh()
   assert.deepEqual(tracker.state.events.map(e=>e.type),['prompt','prompt','error','stop','error'])
   assert.equal(tracker.state.events[1].text,'用户提交')
-  assert.doesNotMatch(JSON.stringify(tracker.state.events),/739|展开后|不应接收|jsonl/)
+  assert.equal(tracker.state.events[0].text,'检查导出，［已遮盖］')
+  assert.doesNotMatch(JSON.stringify(tracker.state.events),/纸舟样例739|展开后|不应接收|jsonl/)
   await tracker.setSources(['manual'])
   await hook('claude',{prompt:'已撤权'})
   assert.equal((await cli(['change','--path','src/date.js'])).code,0)
@@ -268,10 +272,12 @@ test('Codex 仅接受当前项目本地会话的提交、停止与中断，忽�
   await hook('UserPromptSubmit',{prompt:'不接收',turn_id:''})
   await hook('UserPromptSubmit',{prompt:'不接收',agent_id:'child'})
   await hook('StopFailure')
+  await tracker.refresh()
   const events=tracker.state.events
   assert.deepEqual(events.map(e=>e.type),['prompt','stop','error'])
   assert.ok(events.every(e=>e.sessionId==='thr_123'&&e.taskId==='turn_17'&&e.source==='codex'))
-  assert.doesNotMatch(JSON.stringify(events),/禁止读取|仅为样例|739|不接收/)
+  assert.equal(events[0].text,'测试导出，［已遮盖］')
+  assert.doesNotMatch(JSON.stringify(events),/禁止读取|仅为样例|纸舟样例739|不接收/)
   await tracker.setSources(['cursor'])
   await hook('UserPromptSubmit',{prompt:'已撤权'})
   assert.equal(tracker.state.events.length,3)
@@ -300,11 +306,14 @@ test('Cursor 桌面事件限定单根项目，不读取附件、历史、其他�
   assert.equal(tracker.state.events.length,4)
 })
 
-test('Codex 异步命令符合中断超时限制，Cursor 在转发失败时也始终允许提交且不续跑',socketOnly,async()=>{
+test('Codex 只等待结束通知，符合中断超时限制，Cursor 转发失败也允许提交且不续跑',socketOnly,async()=>{
   const root="/tmp/甲 ' 乙"
   const codex=JSON.parse(setup('codex',root,"'/不存的应用' --bridge"))
   assert.deepEqual(Object.keys(codex.hooks),['UserPromptSubmit','Stop','Interrupt'])
-  assert.ok(Object.values(codex.hooks).every(h=>h[0].hooks[0].async===true))
+  assert.equal(codex.hooks.UserPromptSubmit[0].hooks[0].async,true)
+  assert.equal(codex.hooks.Interrupt[0].hooks[0].async,true)
+  assert.equal(codex.hooks.Stop[0].hooks[0].async,false)
+  assert.ok(codex.hooks.Stop[0].hooks[0].timeout<=4)
   assert.ok(codex.hooks.Interrupt[0].hooks[0].timeout<=3)
   const cursor=JSON.parse(setup('cursor',root,"'/不存的应用' --bridge"))
   assert.equal(cursor.version,1)
@@ -319,4 +328,50 @@ test('Codex 异步命令符合中断超时限制，Cursor 在转发失败时也�
     assert.deepEqual(JSON.parse(stdout),response)
     assert.equal(stderr,'')
   }
+})
+
+test('结束通知入队即应答，切换报告或其他来源不会漏记，撤销来源会清除未处理的通知',socketOnly,async t=>{
+  const {open,east,file}=await fixture(t)
+  const project=await projectRoot(east)
+  const tracker=await open({sources:['codex']})
+  await Promise.all(Array.from({length:80},(_,i)=>writeFile(file('src/'+i+'.js'),'export const d = 1')))
+  const notify=taskId=>send(project,{source:'codex',type:'stop',sessionId:'s',taskId})
+  assert.equal(await notify('one'),'ok')
+  assert.deepEqual(tracker.state.events,[])
+  await tracker.setReports([])
+  assert.deepEqual(tracker.state.events.map(e=>e.taskId),['one'])
+  assert.equal(tracker.state.events[0].snapshot,tracker.state.snapshot)
+  assert.equal(tracker.state.events[0].confirmedVersion,false)
+  assert.equal(await notify('two'),'ok')
+  await tracker.setSources(['codex','cursor'])
+  assert.deepEqual(tracker.state.events.map(e=>e.taskId),['one','two'])
+  assert.equal(await notify('revoked'),'ok')
+  await tracker.setSources(['cursor'])
+  assert.equal(await notify('denied'),'off')
+  await tracker.setSources(['codex'])
+  assert.deepEqual(tracker.state.events.map(e=>e.taskId),['one','two'])
+})
+
+test('执行生成的 Codex 通知命令只记录本轮，结束始终返回空对象',socketOnly,async t=>{
+  const {east,open}=await fixture(t)
+  const tracker=await open({sources:['codex']})
+  const {hooks}=JSON.parse(setup('codex',east,"'"+process.execPath+"' '"+cliPath+"'"))
+  async function hook(name,extra={}){
+    const entry=hooks[name][0].hooks[0]
+    const done=execute('/bin/sh',['-c',entry.command],{cwd:east,timeout:entry.timeout*1000})
+    done.child.stdin.on('error',()=>{})
+    done.child.stdin.end(JSON.stringify({
+      cwd:east,session_id:'local',turn_id:'turn',hook_event_name:name,...extra
+    }))
+    const {stdout,stderr}=await done
+    assert.equal(stderr,'')
+    assert.equal(stdout,name==='Stop'?'{}\n':'')
+  }
+  await hook('UserPromptSubmit',{prompt:'导出带日期'})
+  await hook('Stop',{last_assistant_message:'已结束'})
+  await tracker.refresh()
+  assert.deepEqual(tracker.state.events.map(e=>[e.type,e.text]),[['prompt','导出带日期'],['stop','已结束']])
+  await tracker.setSources([])
+  await hook('Stop',{last_assistant_message:'已撤权'})
+  assert.equal(tracker.state.events.length,2)
 })
