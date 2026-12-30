@@ -26,7 +26,7 @@ const products = {
     'node_modules/xmlchars/xml/1.0/ed4.js','node_modules/xmlchars/xml/1.0/ed5.js','node_modules/xmlchars/xml/1.1/ed2.js','node_modules/xmlchars/xmlns/1.0/ed3.js',
     'desktop/detect.cjs','desktop/connections.mjs','tracker/integration.mjs',
     'desktop/runtime.mjs','desktop/suites.mjs','desktop/generator.mjs','code/contracts.mjs','code/cases.mjs',
-    'desktop/test-runner.mjs','desktop/archive.cjs','code/requirements.mjs','code/verification.mjs',
+    'desktop/test-runner.mjs','desktop/process-tree.mjs','desktop/archive.cjs','code/requirements.mjs','code/verification.mjs',
     ...['index', 'project', 'cli', 'setup', 'bridge'].map(name => 'tracker/' + name + '.mjs')] },
   text: { title: '改稿校对助手', files: ['text/index.html', 'text/text.css', 'text/app.mjs', 'text/engine.mjs'] },
 };

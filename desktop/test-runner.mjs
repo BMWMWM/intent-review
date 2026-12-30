@@ -1,7 +1,8 @@
 // The native picker and consent dialog own the authorization. A plan is valid
 // only by object identity in this process. This runs trusted local code with the
 // user's privileges, including any dependencies the selected script imports.
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { treeCancellation } from './process-tree.mjs'
 import { closeSync, writeSync } from 'node:fs'
 import Module from 'node:module'
 import path from 'node:path'
@@ -82,17 +83,6 @@ if (process.execArgv[0] === '--import' && process.execArgv[1] === import.meta.ur
   await preload()
 }
 
-function terminate(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
-  if (windows) {
-    const command = path.join(process.env.SystemRoot || 'C:\\Windows','System32','taskkill.exe')
-    execFile(command,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:3000,env:{NODE_V8_COVERAGE:''}},
-      err => { if (err) child.kill('SIGKILL') })
-  } else {
-    try { process.kill(-child.pid,'SIGKILL') } catch { child.kill('SIGKILL') }
-  }
-}
-
 function execute(plan, previous, signal, bytes) {
   const {runtime,project} = plans.get(plan)
   const file = path.join(plan.root,plan.entry)
@@ -131,7 +121,7 @@ function start(plan,signal,{args,env,verify,input}) {
     })
     let ready = !verify
     child.stdio[3]?.once('data',chunk=>{ready = chunk.toString() === '1'})
-    const cancel = () => terminate(child)
+    const cancel = treeCancellation(child)
     signal.addEventListener('abort',cancel,{once:true})
     let inputFailed = false
     if (input) {

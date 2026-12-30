@@ -215,27 +215,48 @@ test('pytest 版本变化、并发、超时与取消子进程树',{skip:!tools.p
   assert.equal(result.ok,false)
   assert.equal(result.confirmedVersion,false)
   assert.match(result.error,/变化/)
-  await f.write('test_x.py',`
+  // A surviving worker can write only after cancellation has returned.
+  // Distinct markers tell a spawn-time race from an established worker or
+  // the timeout path, even if the test host was descheduled for a second.
+  const waiting=tag=>`
 import subprocess,sys,time
 from pathlib import Path
 def test_wait():
-    subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(1);open(".orphan","w").close()'])
-    Path('.ready').touch()
+    worker = '''
+from pathlib import Path
+import time
+Path('.child-${tag}').touch()
+for _ in range(2000):
+    if Path('.release-${tag}').exists():
+        Path('.orphan-${tag}').touch()
+        break
+    time.sleep(.01)
+'''
+    subprocess.Popen([sys.executable,'-I','-c',worker])
+    Path('.parent-${tag}').touch()
     time.sleep(20)
-`)
-  const control=new AbortController()
-  const pending=assert.rejects(runFramework(plan,{signal:control.signal}),/取消/)
-  await assert.rejects(runFramework(plan),/正在运行/)
-  try{
-    for(let i=0;i<300&&!(await readdir(f.root)).includes('.ready');i++)await delay(25)
-    assert.ok((await readdir(f.root)).includes('.ready'))
-  }finally{control.abort();await pending}
-  await assert.rejects(runFramework(plan),/授权/)
+`
+  for(const tag of ['parent','child']){
+    await f.write('test_x.py',waiting(tag))
+    const selected=tag==='parent'?plan:await f.prepare(tools.pytest)
+    const control=new AbortController()
+    const pending=assert.rejects(runFramework(selected,{signal:control.signal}),/取消/)
+    await assert.rejects(runFramework(selected),/正在运行/)
+    try{
+      const ready='.'+tag+'-'+tag
+      for(let i=0;i<300&&!(await readdir(f.root)).includes(ready);i++)await delay(25)
+      assert.ok((await readdir(f.root)).includes(ready),ready)
+    }finally{control.abort();await pending}
+    await f.write('.release-'+tag,'')
+    await assert.rejects(runFramework(selected),/授权/)
+  }
+  await f.write('test_x.py',waiting('timeout'))
   const slow=await f.prepare(tools.pytest)
   await assert.rejects(runFramework(slow,{timeoutMs:500}),/超时/)
+  await f.write('.release-timeout','')
   await assert.rejects(runFramework(slow),/授权/)
   await delay(1100)
-  assert.ok(!(await readdir(f.root)).includes('.orphan'))
+  assert.deepEqual((await readdir(f.root)).filter(name=>name.startsWith('.orphan')),[])
 })
 
 const pom=`<project xmlns="http://maven.apache.org/POM/4.0.0">

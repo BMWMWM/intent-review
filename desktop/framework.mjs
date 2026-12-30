@@ -1,6 +1,7 @@
 // Native main-process grants only. A build executes trusted project code and
 // may resolve dependencies. Private homes keep personal settings out of scope.
 import {execFile,spawn} from 'node:child_process'
+import {treeCancellation} from './process-tree.mjs'
 import {constants} from 'node:fs'
 import {link,lstat,mkdir,mkdtemp,open,readdir,realpath,rename,rm,stat,writeFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
@@ -341,16 +342,7 @@ function execute({file,env,args},cwd,signal) {
   signal.throwIfAborted()
   return new Promise((resolve,reject)=>{
     const child=spawn(file,args,{cwd,env,stdio:'ignore',shell:false,windowsHide:true,detached:!windows})
-    function stop(){
-      if(!child.pid||child.exitCode!==null||child.signalCode!==null)return
-      if(windows){
-        const taskkill=path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe')
-        execFile(taskkill,['/PID',String(child.pid),'/T','/F'],{windowsHide:true,timeout:3000,env:{NODE_V8_COVERAGE:''}},
-          err=>{if(err)child.kill('SIGKILL')})
-      }else{
-        try{process.kill(-child.pid,'SIGKILL')}catch{child.kill('SIGKILL')}
-      }
-    }
+    const stop=treeCancellation(child)
     signal.addEventListener('abort',stop,{once:true})
     child.once('error',()=>{signal.removeEventListener('abort',stop);reject(new FrameworkError('本机测试环境启动失败。'))})
     child.once('close',code=>{signal.removeEventListener('abort',stop);resolve(code)})

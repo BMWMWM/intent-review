@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os'
 import {isAbsolute,join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {prepare, run} from '../desktop/test-runner.mjs'
+import {EventEmitter} from 'node:events'
+import {treeCancellation} from '../desktop/process-tree.mjs'
 import {digest, projectRoot, scan} from '../tracker/project.mjs'
 
 const xml = '<testsuite tests="1"><testcase name="导出"/></testsuite>'
@@ -192,6 +194,57 @@ test('项目内并发互斥，取消、预先取消和超时均能终止测试�
   const quick = join(f.root,'另一入口.mjs')
   await writeFile(quick,emit())
   assert.equal((await run(await prepare(f.root,quick,report))).ok,true)
+})
+
+test('只终止正在运行的本次进程组，退出后不再按编号重发信号',{skip:process.platform==='win32'},async t=>{
+  const calls=[]
+  const pid=2147483601
+  t.mock.method(process,'kill',(target,signal)=>{
+    calls.push([target,signal])
+    if(target===-(pid+1))throw Object.assign(Error(),{code:'ESRCH'})
+  })
+  const child=id=>Object.assign(new EventEmitter(),{pid:id,exitCode:null,signalCode:null,kill:()=>assert.fail('不能向旧编号补发信号')})
+  const first=child(pid)
+  const cancel=treeCancellation(first)
+  cancel()
+  cancel()
+  first.signalCode='SIGKILL'
+  first.emit('exit')
+  treeCancellation(child(pid+1))()
+  treeCancellation({...first,exitCode:0})()
+  treeCancellation(child(process.pid))()
+  treeCancellation(child(pid+2))()
+  await delay(80)
+  assert.deepEqual(calls,[[-pid,'SIGSTOP'],[-(pid+1),'SIGSTOP'],[-(pid+2),'SIGSTOP'],[-(pid+2),'SIGKILL']])
+})
+
+test('单文件取消后不会留下仍能写入的已启动子进程',async t=>{
+  const worker=`
+    const fs=require('node:fs')
+    fs.writeFileSync('.child-ready','')
+    const timer=setInterval(()=>{
+      if(!fs.existsSync('.release'))return
+      fs.writeFileSync('.orphan','')
+      clearInterval(timer)
+      process.exit(0)
+    },10)
+    setTimeout(()=>process.exit(1),20000)
+  `
+  const f=await fixture(t,`
+    import {spawn} from 'node:child_process'
+    spawn(process.execPath,['-e',${JSON.stringify(worker)}],{stdio:'ignore'})
+    setTimeout(()=>{},20000)
+  `)
+  const plan=await f.plan(),control=new AbortController()
+  const pending=assert.rejects(run(plan,{signal:control.signal}),/取消/)
+  try{
+    for(let i=0;i<300&&!(await readdir(f.root)).includes('.child-ready');i++)await delay(25)
+    assert.ok((await readdir(f.root)).includes('.child-ready'))
+  }finally{control.abort();await pending}
+  await writeFile(join(f.root,'.release'),'')
+  await delay(1100)
+  assert.ok(!(await readdir(f.root)).includes('.orphan'))
+  await assert.rejects(run(plan),/授权/)
 })
 
 const failedXML = '<testsuite><testcase name="导出"><failure/></testcase></testsuite>'
