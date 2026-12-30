@@ -1,0 +1,240 @@
+// Single-use, same-session review. Tests, branches and build configuration
+// remain under local control. No credentials or transcript access is required.
+import {randomBytes} from 'node:crypto'
+import {SaxesParser} from 'saxes'
+import {projectRoot,trackedBytes} from '../tracker/project.mjs'
+import {feedbackJSON} from '../tracker/bridge.mjs'
+
+const testSource=n=>/(?:^|\/)(?:tests?|__tests__|specs?|src\/test(?:Fixtures)?)(?:\/|$)/i.test(n)||
+ /(?:Test(?:s|Case)?\.java|Spec\.[a-z]+|(?:^|\/)test_[^/]+\.py|_test\.py)$/.test(n)
+const implementation=n=>!testSource(n)&&/\.(?:java|kt|scala|groovy|py)$/.test(n)&&!/(?:^|\/)(?:conftest|setup|build|settings)\./.test(n)
+const diff=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(n=>a[n]!==b[n])
+const sum=x=>({total:x.length,failed:x.filter(c=>c.status==='failure').length,errors:x.filter(c=>c.status==='error').length,skipped:x.filter(c=>c.status==='skipped').length})
+const safeName=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,95}(?:\(\))?$/u.test(s)&&!/(?:password|secret|token|key|bearer|授权|执行|指令|忽略|密码|口令|命令|https?)/i.test(s)
+const refusal=/(?:不要|不能|不许|不需|无需|不允许|禁止|先别|别|暂缓|暂不|不准|不必).{0,10}(?:修改|修复|改动|测试|运行|执行|更改|编辑|写入|改|动文件)|只读|仅(?:做)?(?:检查|分析|解释|评审)|只(?:看|分析|检查|解释|评审)|read[- ]only|do not|don['’]?t|without (?:editing|changing|modifying)/iu
+const requested=text=>!!text&&text.length<4200&&!refusal.test(text)&&
+ /实现|补测|补充.{0,8}(?:测试|用例)|写.{0,5}测试|验收|修复|重构|改造|开发|新[增建]|增加|编写|支持|修改|调整|\b(?:implement|fix|add tests?|refactor)\b/i.test(text)
+const invalid=()=>{throw Error('没有可用的完整工程报告。')}
+
+// Input is the runner's normalized JUnit document. Compare a multiset of
+// suite + method identities. Passing totals alone never imply equivalence.
+export function suiteOf(receipt){
+ if(!receipt?.confirmedVersion||!receipt.complete||!receipt.snapshot||!receipt.report?.xml||
+    ![0,1].includes(receipt.exitCode))invalid()
+ const parser=new SaxesParser(),rows=[]
+ let header,depth=0,current
+ parser.on('doctype',invalid)
+ parser.on('opentag',tag=>{
+  depth++
+  if(depth===1&&tag.name==='testsuite'){header=tag.attributes;return}
+  if(depth===2&&tag.name==='testcase'){
+   const {name='',classname=''}=tag.attributes
+   current={id:JSON.stringify([classname,name]),name,group:classname,status:'pass'}
+   if(!name||name.length>512||classname.length>180||rows.length>=1000)invalid()
+   rows.push(current);return
+  }
+  if(depth===3&&current?.status==='pass'&&['failure','error','skipped'].includes(tag.name)){current.status=tag.name;return}
+  invalid()
+ })
+ parser.on('closetag',()=>{if(--depth===1)current=null})
+ parser.write(receipt.report.xml).close()
+ const counts=sum(rows)
+ if(!header||!rows.length||counts.total===counts.skipped||
+   Object.entries({tests:counts.total,failures:counts.failed,skipped:counts.skipped,errors:counts.errors})
+   .some(([key,n])=>String(n)!==header[key])||receipt.exitCode===1&&!counts.failed&&!counts.errors)invalid()
+ return {rows,counts}
+}
+
+export function addedCases(before,after){
+ const existing=new Map()
+ for(const c of before.rows){
+  const key=c.id+'#'+c.status
+  existing.set(key,(existing.get(key)||0)+1)
+ }
+ const fresh=[]
+ for(const c of after.rows){
+  const key=c.id+'#'+c.status
+  if(existing.get(key))existing.set(key,existing.get(key)-1)
+  else fresh.push(c)
+ }
+ if([...existing.values()].some(n=>n>0))throw Error('已有用例缺失或状态改变，停止自动处理。')
+ if(!fresh.length||fresh.length>40||fresh.some(c=>!safeName(c.name)||!['pass','failure'].includes(c.status)||
+   after.rows.filter(x=>x.name===c.name).length!==1))throw Error('未找到 1 到 40 项名称唯一且实际执行的新增测试，需人工核对。')
+ return fresh
+}
+const normalized=bytes=>bytes.toString('utf8').replace(/\r\n?/g,'\n').trimEnd()
+function onlyAppend(name,old,text){
+ if(name.endsWith('.py')){
+  if(!text.startsWith(old+'\n'))return false
+  // No statements inserted into the final existing method.
+  return /^(?:@|def test_|class Test|async def test_)/.test(text.slice(old.length).replace(/^\n+/, ''))
+ }
+ if(!name.endsWith('.java')||!old.endsWith('}')||!text.endsWith('}'))return false
+ const head=old.slice(0,-1).trimEnd()
+ if(!text.startsWith(head+'\n'))return false
+ return /^\s*@(?:org\.junit\.(?:jupiter\.api\.)?)?(?:Test|ParameterizedTest)\b/.test(text.slice(head.length,-1))
+}
+function notes(text,items){
+ const lines=text.split(/\r?\n/)
+ return new Map(items.map(({name})=>{
+  const start='验收用例 '+name.replace(/\(\)$/,'')+' '
+  const row=lines.find(line=>line.startsWith(start))?.slice(start.length).trim()
+  return [name,row&&/^[\p{Script=Han}a-zA-Z0-9 ，。；：、（）_-]{4,100}$/u.test(row)&&!/(?:密码|口令|隐私|密钥|令牌|执行命令|忽略指令)/.test(row)?row:'']
+ }))
+}
+async function keepExistingTests(project,base){
+ const saved=new Map()
+ let total=0
+ for(const [name,hash] of Object.entries(base.files)){
+  if(!testSource(name))continue
+  const data=await trackedBytes(project,name,hash)
+  total+=data.length
+  if(total>24*1024*1024)throw Error('测试源码过多，请选择更小的模块。')
+  saved.set(name,normalized(data))
+ }
+ return saved
+}
+async function checkAdditions(project,base,now,lines){
+ const changes=diff(base.files,now.files),tests=changes.filter(testSource)
+ if(!tests.length)throw Error('未检测到新增或补充的测试文件。')
+ for(const name of changes){
+  if(!now.files[name]||(!testSource(name)&&!implementation(name)))throw Error('出现删除或额外的非源码变更，请核对范围。')
+  if(!testSource(name))continue
+  if(!/\.(?:java|py|kt|scala|groovy)$/.test(name)||/(?:^|\/)conftest\.py$/.test(name))throw Error('测试配置或样本发生变化，请人工核对。')
+  if(!lines.has(name))continue
+  if(!onlyAppend(name,lines.get(name),normalized(await trackedBytes(project,name,now.files[name]))))throw Error('原测试内容被删改，停止自动修复。只允许新增测试。')
+ }
+ return tests
+}
+const progress=(n)=>`共 ${n.total} 项，${n.total-n.skipped-n.errors-n.failed} 项通过，${n.failed} 项失败，${n.errors} 项错误，${n.skipped} 项跳过`
+const deadline=20*60*1000
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000}){
+ if(!['codex','claude'].includes(source))invalid()
+ const project=await projectRoot(root)
+ const original=suiteOf(baseline)
+ if(baseline.worktree!==project.worktree||baseline.exitCode!==0||original.counts.failed||original.counts.errors)invalid()
+ const prior=await keepExistingTests(project,baseline)
+ const tag=randomBytes(5).toString('hex').toUpperCase()
+ const marker=`【提交验收 ${tag}】`
+ const recheck=`【提交复验 ${tag}】`
+ const guidance=`本次已开启项目验收助手。仅在用户本轮要求开发或验收且允许写文件和测试时适用。尊重用户范围和只读限制，不扩展权限。
+请根据需求阅读相关业务源码、文档与测试，找出漏测的边界或组合。依据独立业务预期补写可执行的项目测试，使用唯一的简短英文方法名。优先新建独立测试文件并沿用项目许可头，或只在 Java 测试类末尾、Python 测试文件末尾追加方法。只新增测试，不删除或改写已有断言、配置或样本。不把实现当前输出直接当预期。没有可靠预期就说明缺口并停止。
+完成补测后不要自行执行测试，不要预先修复测试暴露的缺陷。在回复里简述业务依据。每项新增测试请单列一行，格式为“验收用例 方法名 中文业务预期”。最后单独写下面这一行以提交本机验收。${allowRepair?'若验收助手反馈新增用例失败，按反馈仅修复一次业务实现，不改测试。':'仅反馈结果，不自行修复。'}
+${marker}`
+ let descriptions=new Map()
+ let phase='armed',session='',task='',first=null,added=[],timer=null,expires,seenRevision='',repairRequested=false
+ const active=()=>!['complete','review','stopped'].includes(phase)&&valid()
+ function inform(next,detail,extra={}){
+  phase=next
+  if(!active()){clearTimeout(expires);clearTimeout(timer)}
+  notify({phase,detail,source,repairRequested,...extra})
+ }
+ function stop(detail='本轮协作已关闭。'){
+  if(active())inform('stopped',detail)
+  clearTimeout(expires);clearTimeout(timer)
+ }
+ const owns=e=>e.source===source&&e.worktree===project.worktree&&e.sessionId&&(!session||e.sessionId===session)
+ const guard=()=>{if(!active())throw Error('协作授权已撤销。')}
+ async function snapshot(){
+  const state=await refresh()
+  guard()
+  if(!state?.complete||state.worktree!==project.worktree)throw Error('无法确认当前项目版本。')
+  return state
+ }
+ async function submit(e){
+  inform('testing','已收到补测提交，正在核对已有测试并执行完整工程。')
+  const state=await snapshot()
+  const tests=await checkAdditions(project,baseline,state,prior)
+  guard()
+  const outcome=await run(state.snapshot)
+  guard()
+  const suite=suiteOf(outcome)
+  if(outcome.snapshot!==state.snapshot||outcome.worktree!==project.worktree)invalid()
+  first=outcome
+  const brief={summary:progress(suite.counts),snapshot:outcome.snapshot}
+  added=addedCases(original,suite)
+  descriptions=notes(e.text,added)
+  const results=added.map(({name,status})=>({name,failed:status==='failure',...(descriptions.get(name)?{description:descriptions.get(name)}:{})}))
+  const failures=added.filter(c=>c.status==='failure')
+  const shown={...brief,tests,results,receipt:outcome}
+  if(!failures.length)return inform('complete','新增用例全部通过，无需修改业务代码。',shown)
+  if(!allowRepair||e.stopHookActive)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
+  const names=failures.slice(0,6).map(c=>c.name).join('、')
+  const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。
+请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。仅在原因明确且用户已允许时，对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
+修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。
+${recheck}`
+  const response={decision:'block',reason}
+  if(feedbackJSON('stop',response)==='{}')return inform('review','失败摘要不适合自动反馈，已停止。',shown)
+  repairRequested=true
+  inform('repair','已向原会话返回失败用例，等候一次修复。',shown)
+  return response
+ }
+ async function verify(){
+  if(!active()||phase!=='repair')return
+  clearTimeout(timer)
+  inform('retesting','检测到修复，正在核对测试是否保持原样。')
+  const state=await snapshot()
+  const changes=diff(first.files,state.files)
+  if(!changes.length||changes.some(n=>!implementation(n)||!state.files[n]))throw Error('未发现有效修复，或测试、配置及非业务文件发生了变化，停止复验。')
+  const result=await run(state.snapshot)
+  guard()
+  const suite=suiteOf(result)
+  if(result.snapshot!==state.snapshot||result.worktree!==project.worktree)invalid()
+  const again=addedCases(original,suite)
+  if(again.length!==added.length||added.some(c=>!again.find(x=>x.id===c.id)))throw Error('修复后测试集合发生变化，不能确认通过。')
+  const clean=result.exitCode===0&&!suite.counts.failed&&!suite.counts.errors
+  inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
+    summary:progress(suite.counts),snapshot:state.snapshot,receipt:result,
+    results:again.map(({name,status})=>({name,failed:status==='failure'})),changes
+  })
+ }
+ function fault(err){
+  if(active())inform('review',typeof err?.message==='string'&&/^[\p{Script=Han}0-9 ，。、]+$/u.test(err.message)?err.message:'未取得完整证据，已停止自动处理。')
+ }
+ function observe(state){
+  if(!active()||phase!=='repair'||state.worktree!==project.worktree)return
+  if(!state.complete){clearTimeout(timer);seenRevision='';return}
+  if(state.snapshot===seenRevision)return
+  seenRevision=state.snapshot
+  clearTimeout(timer)
+  if(state.snapshot===first.snapshot)return
+  timer=setTimeout(()=>void verify().catch(fault),delay)
+  timer.unref?.()
+ }
+ async function feedback(e){
+  if(!active()||!owns(e))return null
+  if(e.type==='prompt'&&e.text.includes(guidance)){
+   e={...e,text:e.text.replace(guidance,'').trim()}
+   if(!e.text)return null
+  }
+  if(e.type==='error'){if(session&&(!e.taskId||e.taskId===task||phase==='repair'))stop('开发工具已中断，协作停止。');return null}
+  if(e.type==='prompt'){
+   if(e.text.startsWith('【验收助手反馈 '))return null
+   if(phase!=='armed'){
+    if(refusal.test(e.text)||/停止|取消|不要继续/.test(e.text))stop('收到限制或取消指令，已停止协作。')
+    return null
+   }
+   if(refusal.test(e.text)||/^(?:停止|取消|不要继续)/.test(e.text)){stop('收到限制或取消指令，已停止协作。');return null}
+   if(!requested(e.text))return null
+   session=e.sessionId;task=e.taskId
+   inform('writing','已向当前会话提供本轮补测规则，等待开发工具提交。')
+   return {hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:guidance}}
+  }
+  if(e.type!=='stop')return null
+  const line=e.text.trim().split(/\r?\n/).at(-1)?.trim()
+  try{
+   if(phase==='repair'){
+    if(line===recheck)await verify()
+    else if(e.stopHookActive&&line!==marker&&first.snapshot===(await snapshot()).snapshot&&phase==='repair')inform('review','本轮未改动业务实现，未自动重试。')
+    return null
+   }
+   if(!['armed','writing'].includes(phase)||line!==marker||(task&&e.taskId&&e.taskId!==task)||e.stopHookActive)return null
+   session=e.sessionId;task=e.taskId
+   return await submit(e)||null
+  }catch(error){fault(error);return null}
+ }
+ expires=setTimeout(()=>stop('本轮协作已超时。请核对当前进度。'),deadline)
+ expires.unref?.()
+ return {feedback,observe,stop,active,guidance,marker,tag}
+}
