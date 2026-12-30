@@ -61,8 +61,10 @@ try{
   if(source==='cursor')Object.assign(input,{hook_event_name:'beforeSubmitPrompt',workspace_roots:[proj],generation_id:'g1',conversation_id:'c1'})
   relay(['hook','--source',source],JSON.stringify(input))
  }
- await wait('收到 4 条开发指令')
+ await sync();await wait('收到 1 条开发指令')
  await p.locator('[data-tab=events]').click();await wait('Qwen Code');await wait('Claude Code');await wait('Cursor');await wait('Codex')
+ assert.equal(await p.locator('[data-act=take]').count(),1)
+ assert.equal(await p.locator('[data-act=returnPrompt]').count(),3)
  await screen('events')
  await action('pause');await wait('已暂停')
  await action('pause');await wait('正在跟踪')

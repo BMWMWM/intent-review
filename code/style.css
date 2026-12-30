@@ -37,3 +37,14 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .setupItem p{margin:4px 0;color:var(--muted);font-size:14px}
 .tryPrompt{background:#e9eeff;color:#284379;border-radius:10px;padding:12px 14px;margin:14px 0;justify-content:space-between}
 @media(max-width:560px){.connMeta{gap:4px}.connRow{padding:10px 0}.toolName strong{font-size:14px}.connLine .tiny{padding:8px}.connLine svg{display:none}.tryPrompt{flex-wrap:wrap}}
+
+.flowBar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#fff;border-radius:13px;padding:16px 20px;margin-bottom:18px}
+.flowBar .fill{min-width:210px}
+.flowBar p{color:var(--muted);font-size:13px}
+.flowBar h3{display:flex;align-items:center;gap:8px}
+.flowBar h3:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--main)}
+.suppressed{margin:12px 0;background:var(--wash);padding:8px 12px;border-radius:8px;color:var(--muted)}
+.suppressed summary{cursor:pointer;font-size:13px}
+.suppressed p{font-size:13px;margin:8px 0}
+.prefsActions{margin:14px 0 22px}
+@media(max-width:800px){.flowBar{padding:13px}.flowBar .fill{min-width:100%}.flowBar .actions{gap:5px}.flowBar .actions button{font-size:13px;padding:8px}.formActions button{font-size:13px;padding:9px}.flowBar h3{font-size:14px}}

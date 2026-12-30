@@ -1,5 +1,7 @@
 import {icon as I} from '../shared/icons.js'
 import {sanitize,segments,interpret,fresh,snap,parseJUnit,linkResult,statusOf,suggested,requestText} from './engine.mjs'
+import {analyzePrompt,suggestBindings} from './requirements.mjs'
+import {observeTurn,pendingTurn,evaluateReport,armAll,eligibleForRun,autoDelay} from './verification.mjs'
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],host=window.desktop
 const safe=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const btn=(a,t,i='',c='',key='')=>`<button type="button" data-act="${a}" class="${c}" data-key="${safe(key)}">${i?I(i):''}${safe(t)}</button>`
@@ -42,6 +44,7 @@ async function copy(s){
  }catch{modal('手动复制',`<textarea readonly rows="7" aria-label="复制内容">${safe(s)}</textarea>`);$('#panel textarea').select()}
 }
 function reset(){
+ clearAuto();turns.clear();retention=false;hasPrior=false;lastSaved='';savingError=''
  arrivals.clear();plans=[]
  draftText=''
  requirements=[];project=null;paused=false;events=[];reports=[];rid=focused='';seen.clear();prevAlerts.clear();filter='all';tab='tasks';issueOnly=true;close()
@@ -53,6 +56,7 @@ function push(title,body,kind='system',at=now(),prompt=null){
 function requirement(title,orig,source='手工登记'){
  return {id:uuid(),title,orig,source,at:now(),retired:'',history:[],binding:null}
 }
+const reportKey=input=>'watch:'+JSON.stringify([input.path,input.hash,input.mtimeMs])
 function addReport(input,kind){
  if(input.hash){
   const prior=reports.find(r=>r.path===input.path&&r.hash===input.hash&&r.mtimeMs===input.mtimeMs)
@@ -78,6 +82,7 @@ function newReceipt(r,report,ref,key,time){
 function applyEvent(e){
  if(seen.has(e.id)||e.worktree!==project.worktree)return
  seen.add(e.id)
+ observeTurn(turns,e)
  const src=names[e.source]||'当前项目'
  if(e.type==='prompt'||e.type==='stop'||e.type==='error'){
   const prior=arrivals.get(e.source)||{}
@@ -94,7 +99,7 @@ function applyEvent(e){
     const r=matches[0]
     if(!e.confirmedVersion||!(Date.parse(e.startedAt)>=Date.parse(r.at))){push('报告未绑定',r.title+' · 未能证明是在这条要求生效后开始的本轮验证。');continue}
     binding.paths=[...new Set(binding.paths)].sort()
-    if(r.binding&&(r.binding.test!==binding.test||JSON.stringify([...r.binding.paths].sort())!==JSON.stringify(binding.paths))){
+    if(r.binding&&(r.binding.path!==e.report.path||r.binding.test!==binding.test||JSON.stringify([...r.binding.paths].sort())!==JSON.stringify(binding.paths))){
      push('证据范围不同',r.title+' 的用例或关联文件不同，请核对来源。');continue
     }
     if(!r.binding)r.binding={test:binding.test,paths:binding.paths,id:uuid(),path:e.report.path}
@@ -104,14 +109,29 @@ function applyEvent(e){
   }catch{push('报告无法解析','保留原验收结论，请检查报告结构。')}
  }else if(e.type==='prompt'){
   const orig=String(e.text||'')
-  if(orig)push(label,orig,'prompt',e.at,{raw:orig,source:src})
+  if(orig){
+   const parsed=analyzePrompt(orig,requirements)
+   const previous=events.find(x=>x.prompt?.raw===orig)
+   const dismissed=!parsed.proposals.length||previous
+   push(dismissed?src+' · 操作或重复说明':label,orig,dismissed?'instruction':'prompt',e.at)
+   const item=events[0]
+   const input={raw:orig,source:src}
+   if(dismissed)item.hiddenPrompt=input
+   else item.prompt=input
+  }
  }else push(label,e.type==='change'?e.paths.join('、'):e.type==='stop'?'已收到本轮结束通知。验收结论仍以运行证据为准。':'请核实最近的执行情况。',e.type,e.at)
 }
 function projectUpdate(state){
  if(project&&project.worktree!==state.worktree)reset()
  const old=project
- if(old)for(const k of old.sources)if(!state.sources.includes(k))arrivals.delete(k)
+ if(old)for(const k of old.sources)if(!state.sources.includes(k)){
+  arrivals.delete(k)
+  for(const [key,v] of turns)if(v.source===k)turns.delete(key)
+ }
  project={...state,events:[],reports:state.reports.map(({hash,path,mtimeMs})=>({hash,path,mtimeMs}))}
+ if(!old&&state.savedReview)loadReview(state.savedReview)
+ const received=state.events.filter(e=>!seen.has(e.id))
+ const changedVersion=!!old&&old.snapshot!==state.snapshot
  if(!old)push('项目已打开',tLabel(state.root)+' · 开始跟踪本轮变化。')
  else if(old.snapshot!==project.snapshot){
   const files=[...new Set([...Object.keys(old.files),...Object.keys(project.files)])].filter(p=>old.files[p]!==project.files[p])
@@ -119,29 +139,254 @@ function projectUpdate(state){
  }
  for(const event of state.events)applyEvent(event)
  for(const input of state.reports){
-  const key='watch:'+JSON.stringify([input.path,input.hash,input.mtimeMs])
+  const key=reportKey(input)
   if(seen.has(key))continue
   try{
+   seen.add(key)
    const rep=addReport(input,'项目报告')
+   if(executing)continue
    for(const r of requirements){
     const b=r.binding,base=b?.baseline
     if(r.retired||!base||!b.waiting||b.path!==rep.path||base.hash===rep.hash&&base.mtimeMs===rep.mtimeMs)continue
     const confirmed=rep.mtimeMs>=base.time-1&&rep.mtimeMs<=Date.now()+1000&&base.ref.snapshot===project.snapshot&&fresh(base.ref,project)
     newReceipt(r,rep,{...base.ref,complete:confirmed},key,now())
    }
-   seen.add(key)
-  }catch(err){push('未能读取报告',err.message);seen.add(key)}
+  }catch(err){push('未能读取报告',err.message)}
  }
  const next=new Set(annotated().filter(r=>['需复验','未通过'].includes(r.state)).map(r=>r.id+r.state))
  const count=[...next].filter(key=>!prevAlerts.has(key)).length;if(!paused)prevAlerts=next
- if(count&&!paused)host?.notify(count)
+ if(count&&!paused&&!executing&&!permit?.automatic)host?.notify(count)
+ if(received.some(e=>e.type==='stop'))timeoutWarning=false
+ scheduleUpdates(changedVersion,received.some(e=>e.type==='stop'),received.some(e=>e.type==='prompt'))
  draw()
 }
+let retention=false,hasPrior=false,lastSaved='',savingError='',batchBusy=false
+let permit=null,executing=false,recheckTimer=null,round=0,lastRun='',runText='',deferred=false
+let pendingReason='',timeoutWarning=false
+const turns=new Map()
+const autoRows=()=>eligibleForRun(requirements,project?.watchReports[0])
+const watchedReport=()=>reports.slice().reverse().find(r=>r.path===project?.reports[0]?.path&&r.hash===project?.reports[0]?.hash&&r.mtimeMs===project?.reports[0]?.mtimeMs&&r.kind==='项目报告')
+function safeRows(){
+ return requirements.map(r=>({id:r.id,title:r.title,retired:r.retired,source:r.source,at:r.at,
+  binding:r.binding&&{test:r.binding.test,paths:r.binding.paths,path:r.binding.path,id:r.binding.id},
+  history:r.history.filter(h=>!h.note).slice(-15)}))
+}
+function persistReview(){
+ if(!host?.reviewHistory||!project||!retention)return
+ const rows=safeRows(),key=JSON.stringify([rows,project.watchReports]),tree=project.worktree
+ if(key===lastSaved)return
+ lastSaved=key
+ host.reviewHistory(tree,'save',rows).then(s=>{
+  if(tree!==project?.worktree||!retention||key!==lastSaved)return
+  if(!s.ok){lastSaved='';savingError='本机留存失败，请复制记录后再关闭。';toast(savingError)}
+  else savingError=''
+ }).catch(()=>{if(tree===project?.worktree){lastSaved='';savingError='本机留存失败，请复制记录后再关闭。';toast(savingError)}})
+}
+function loadReview(saved){
+ if(!saved)return
+ hasPrior=true
+ if(saved.failed){toast('历史记录无法读取，没有覆盖。');return}
+ retention=true
+ const old=saved.rows
+ if(!requirements.length){
+   requirements=old.map(r=>({...r,orig:'从本机留存恢复 · '+r.title}))
+   lastSaved=JSON.stringify([safeRows(),project.watchReports])
+   push('已恢复项目清单',`${old.length} 项记录，已按当前版本重新核对。测试授权未恢复。`)
+ }else{
+   // Do not silently overwrite the user's work or merge two unrelated sessions.
+   retention=false
+   push('本机有旧清单','当前有手工要求，已保留这次输入。如要恢复旧清单，请在空白工作区重新选择此项目。')
+ }
+}
+function clearAuto(){
+ clearTimeout(recheckTimer);recheckTimer=null
+ round++;permit=null;executing=false;lastRun='';pendingReason='';timeoutWarning=false;runText='';deferred=false
+}
+function refreshRunStatus(){
+ const el=$('#runNote')
+ if(el)el.textContent=currentStatus()
+}
+function currentStatus(){
+ if(paused)return '跟踪已暂停，已停止测试授权。'
+ if(executing)return '正在运行已授权的脚本，等待真实结果…'
+ if(recheckTimer)return pendingReason
+ if(runText)return runText
+ if(permit)return (permit.automatic?'自动复验已开启':'本轮已允许手动运行')+' · '+permit.entry
+ if(autoRows().length)return '已关联 '+autoRows().length+' 项，可一次登记或授权运行。'
+ if(project?.watchReports.length)return '关联用例后可批量复验。'
+ return '先跟踪项目内的一份测试报告。'
+}
+function scheduleUpdates(changed,ended,newPrompt){
+ if(!permit?.automatic||paused||!project?.complete||!autoRows().length)return
+ if(executing){if(changed)deferred=true;return}
+ const snapshot=project.snapshot
+ if(!changed&&!recheckTimer)return
+ if(!changed&&!ended&&!newPrompt)return
+ if(changed&&!annotated().some(r=>r.state==='需复验'&&r.binding?.path===project.watchReports[0])&&autoRows().every(r=>r.history.some(h=>h.generation===r.binding.id)))return
+ clearTimeout(recheckTimer);recheckTimer=null
+ if(snapshot===lastRun)return
+ const pending=pendingTurn(turns)
+ const delay=autoDelay({pending,ended:!!ended})
+ pendingReason=pending?'正在等开发工具结束。15 秒无新变更后按文件快照复验。':'已发现关联变化，等待文件稳定后自动复验。'
+ const id=round
+ recheckTimer=setTimeout(()=>{
+  recheckTimer=null
+  if(id!==round||project?.snapshot!==snapshot||!permit?.automatic||paused)return
+  if(pendingTurn(turns)){
+   timeoutWarning=true
+   push('未收到结束通知','仅按稳定的文件快照复验，不代表开发工具已结束。')
+  }
+  void executeChecks(true)
+ },delay)
+ refreshRunStatus()
+}
+async function executeChecks(automatic=false){
+ if(executing||!permit||!project||paused)return
+ const set=autoRows(),rev=project.snapshot,tree=project.worktree
+ if(!set.length||!project.complete){runText='请先关联当前报告的用例，并确认项目快照完整。';draw();return}
+ clearTimeout(recheckTimer);recheckTimer=null;executing=true;deferred=false
+ const token=round,entry=permit.entry
+ // Consume manual registrations before any IPC or file-watcher callback.
+ // A canceled or invalid retry must not leave an earlier pass as the latest result.
+ const plans=set.map(r=>{
+  const b=r.binding
+  b.waiting=false
+  const marker={at:now(),state:'待补证',test:b.test,paths:b.paths,generation:b.id,reason:'本轮尚未取得可采信的运行结果。',ref:snap(project,b.paths),runId:uuid()}
+  r.history.push(marker)
+  r.history=r.history.slice(-50)
+  return [r,b.id,marker]
+ })
+ lastRun=rev
+ push(automatic?'自动开始复验':'开始本机验收',entry+' · '+set.length+' 项要求')
+ draw()
+ try{
+  const outcome=await host.runChecks(tree,rev,automatic)
+  if(token!==round||project?.worktree!==tree)return
+  if(outcome?.cancel){runText='测试已停止。';return}
+  if(outcome?.revoked)permit=null
+  if(!outcome?.report||outcome.worktree!==tree||outcome.report.path!==project.watchReports[0]){
+   throw Error(outcome.error||'未取得本次运行的新报告。')
+  }
+  seen.add(reportKey(outcome.report))
+  const report=addReport(outcome.report,'项目报告')
+  const blocked=evaluateReport(report,outcome)
+  if(blocked||rev!==outcome.snapshot||project.snapshot!==rev){
+   throw Error(blocked||'项目在运行期间发生了变化，不能沿用本轮结果。')
+  }
+  const runId=uuid(),unmatched=[]
+  for(const [r,bid,marker] of plans){
+   if(r.retired||r.binding?.id!==bid)continue
+   r.history=r.history.filter(h=>h!==marker)
+   const rows=report.cases.filter(c=>c.name===r.binding.test)
+   const ref=snap(outcome,r.binding.paths)
+   if(!rows.length){
+    r.history.push({at:outcome.at,state:'待补证',test:r.binding.test,paths:r.binding.paths,generation:bid,reason:'本次执行未包含该用例，请核对测试范围。',ref,runId})
+    r.binding.waiting=false;unmatched.push(r.title)
+   }else newReceipt(r,report,ref,runId,outcome.at)
+  }
+  const scoped=annotated().filter(r=>plans.some(([item])=>item.id===r.id))
+  const failed=scoped.filter(r=>r.state==='未通过')
+  const verified=scoped.filter(r=>r.state==='已验证')
+  const issues=report.cases.filter(c=>['执行错误','未通过'].includes(c.state)).length
+  runText=`${stamp(outcome.at)} · ${verified.length} 项已验证，${failed.length} 项未通过${unmatched.length?'，'+unmatched.length+' 项未运行':''}${issues>failed.length?'。报告还有其他失败，请查看明细。':''}`
+  push('复验结束',runText)
+  if(failed.length){focused=failed[0].id;host.notify(failed.length)}
+  if(!todo().length)filter='all'
+ }catch(err){
+  if(token===round){runText=err.message||'运行被中断，请检查报告。';push('本轮未确认',runText)}
+ }finally{
+  if(token===round){
+   executing=false
+   prevAlerts=new Set(annotated().filter(r=>['需复验','未通过'].includes(r.state)).map(r=>r.id+r.state))
+   draw()
+   if(deferred&&permit?.automatic&&project?.snapshot!==rev)scheduleUpdates(true,false,false)
+  }
+ }
+}
+async function chooseRunner(automatic){
+ if(!host?.chooseRunner||!project||paused||batchBusy||executing)return
+ const tree=project.worktree
+ if(!autoRows().length)return batch()
+ batchBusy=true
+ try{
+  const res=await host.chooseRunner(tree,automatic)
+  if(res.cancel||tree!==project?.worktree)return
+  if(!res.ok)return hint(res.error)
+  clearAuto();permit=res
+  close();go('tasks');await executeChecks(false)
+ }finally{batchBusy=false}
+}
+function enableHistory(){
+ retention=true;lastSaved='';savingError='';close();draw();toast('已开启本机留存。')
+}
+function settingsRun(){
+ if(!project||paused)return toast('请先恢复项目跟踪。')
+ modal('运行与留存',`<div class="inset"><h3>${safe(tLabel(project.root))}</h3><p>${safe(currentStatus())}</p><small>${permit?('已授权　'+safe(permit.entry)): '未授权任何脚本'}</small></div>
+ <h3>本轮测试</h3><p class="hint">只选择自己检查过的 Node.js 脚本。按项目根目录运行，脚本需更新所跟踪的 JUnit XML。选择后会再次请你核对路径，仅限本次打开的项目。</p>
+ <div class="actions prefsActions">${permit?btn('offRun','停用并取消运行','pause','danger'):''}${!executing&&autoRows().length?btn('grant','仅手动运行','','soft')+btn('grantAuto','授权自动复验','play','primary'):''}</div>
+ ${!autoRows().length?'<p class="hint">先在验收清单批量关联用例，再选择测试脚本。</p>':''}
+ <h3>本机历史 · ${retention?'已开启':'未开启'}</h3><p class="hint">开启后在本机保留要求标题、关联用例、范围与每项最近 15 条结果。重新打开时恢复跟踪已关联的报告，不执行脚本。按项目隔离，30 天未更新后在启动或下次读取时清理。不留对话正文、手工备注和原始报告，不保存运行授权。仅在可信设备开启。</p>
+ <div class="actions prefsActions">${retention?btn('deleteHistory','停止留存并清除本机记录','','danger'):btn('keepHistory','开启本机留存','','soft')}</div>${savingError?'<p class="hint">'+safe(savingError)+'</p>':''}
+ <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
+}
+function batch(){
+ if(!project||paused||executing)return toast('请先打开并恢复项目，等待正在运行的测试结束。')
+ const report=watchedReport()
+ if(!report)return modal('选择要跟踪的报告',`<p>先选一份当前项目中的 JUnit XML。助手用它匹配用例，旧结果不会计入本轮。</p>${dialogActions('选择报告','batchReport')}`)
+ if(report.conflict||!project.complete)return toast('当前项目快照或报告不完整，请先核对。')
+ const active=requirements.filter(r=>!r.retired)
+ if(!active.length)return toast('请先确认本轮要求。')
+ const matches=suggestBindings(requirements,report.cases)
+ const list=report.cases.filter(c=>c.eligible)
+ if(!list.length)return toast('没有可唯一识别的用例，请核对报告。')
+ if(active.length*list.length>120000)return toast('要求和用例较多，请单独关联或选用范围更小的报告。')
+ const originalSnapshot=project.snapshot,tree=project.worktree
+ modal('批量关联与复验',`<div class="inset"><b>${safe(report.path)}</b><p class="hint">同名且唯一的用例已预选。近似名称仅提示，请自行核对。选择跳过会解除与此报告的原关联，保留以往运行记录。</p></div>
+ ${active.map((r,i)=>{
+   const m=matches.find(x=>x.id===r.id)
+   const current=r.binding?.path===report.path&&list.some(c=>c.name===r.binding.test)?r.binding.test:''
+   const option=current||(m.level==='exact'?m.test:'')
+   return `<div class="formitem"><label class="field" for="bind${i}">${i+1}. ${safe(r.title)}</label>${pick('bind'+i,[['','本次跳过'],...list.map(c=>[c.name,c.name])],option,'要求 '+(i+1)+' 对应用例')}<p class="hint">${current?'沿用已确认关联':m.level==='suggested'?'请核实是否对应“'+safe(m.test)+'”':safe(m.reason)}</p></div>`
+ }).join('')}
+ <label class="checkline"><input type="checkbox" id="agreed"><span>我已核对所选用例的断言与要求。新关联按全部跟踪文件核对，已有同名关联保留原范围。</span></label>
+ <div class="actions formActions">${btn('cancel','取消')}${btn('armBatch','登记等候报告','','soft')}${btn('armRun',permit?'登记并运行':'登记并设置自动复验','play','primary')}</div>`)
+ active.forEach((r,i)=>{
+  const select=$('#bind'+i),help=select.parentElement.nextElementSibling
+  const initial=select.value,message=help.textContent
+  select.onchange=()=>{
+   help.textContent=select.value===initial?message:select.value?'已手动选择，请核对用例断言。':'本次跳过，原报告关联将解除。'
+  }
+ })
+ const arm=async run=>{
+  if(!$('#agreed').checked)return hint('请先核对用例和要求是否相符。')
+  if(project?.worktree!==tree||project.snapshot!==originalSnapshot||watchedReport()?.id!==report.id||paused)return hint('报告或项目已变化，请重新匹配。')
+  try{
+   const assignments=active.map((r,i)=>[r.id,$('#bind'+i).value])
+   const n=armAll(requirements,assignments,project,report,uuid,Date.now(),snap)
+   push('批量登记完成',n+' 项要求已登记。')
+   close();go('tasks')
+   if(run){if(permit)await executeChecks(false);else await chooseRunner(true)}
+   else toast('已登记 '+n+' 项，等待报告更新。')
+  }catch(e){hint(e.message)}
+ }
+ $('[data-act=armBatch]').onclick=()=>arm(false)
+ $('[data-act=armRun]').onclick=()=>arm(true)
+}
+function workflow(){
+ if(!project)return ''
+ const n=autoRows().length,active=requirements.filter(r=>!r.retired)
+ const waiting=active.filter(r=>r.binding?.waiting).length
+ const title=executing?'测试进行中':permit?.automatic?'自动复验已开启':permit?'已允许手动运行':n?'已关联 '+n+' 项':active.length?'为要求匹配测试':'自动验收'
+ const action=paused?btn('pause','恢复跟踪','play','soft tiny'):executing?btn('offRun','停止','pause','danger tiny'):(!active.length?btn('new','添加要求','plus','soft tiny'):(n&&permit?btn('runNow','立即复验','play','primary tiny'):n?btn('rearm','一键登记复验','rotate-cw','soft tiny'):'')+btn('batch','批量关联','list-checks','tiny '+(n?'soft':'primary')))
+ return `<div class="flowBar"><div class="fill"><h3>${title}${!executing&&waiting?' · '+waiting+' 项等待报告':''}</h3><p id="runNote">${safe(currentStatus())}</p>${timeoutWarning?'<small>本轮未收到结束通知，按文件变化复验。</small>':''}</div><div class="actions">${action}${!paused?btn('runSettings',savingError?'运行与留存 · 请检查':retention?'运行与留存 · 已开启':'运行与留存','settings-2','tiny link'):''}</div></div>`
+}
+
+
 const startView=()=>`<div class="welcome">
  <div class="intro"><div><div class="art"><span>${I('folder-git-2')}</span><i class="steps"></i><span>${I('flask-conical')}</span><i class="steps"></i><span>${I('circle-check')}</span></div><h2>打开一个项目<br>核对每个要求的验证依据</h2>
  <p>跟踪文件变化，对照测试结果。上次通过后又改过的代码，会提示你重新验证。</p>
  <div class="actions">${btn('project','选择项目','folder-open','primary')}${btn('chooseAndConnect','接入开发工具','plug','link')}</div></div>
- <small>先选目录再读取，不执行项目命令。接入配置需另行确认。</small></div>
+ <small>默认只读。接入工具和运行测试均需另行确认。</small></div>
  <div class="quick"><h2>先从一段要求开始</h2><p class="hint">粘贴你交给任意编程工具的指令，可以继续补充或撤回。</p>
  <textarea id="quick" placeholder="例如，导出订单要保留部门筛选。&#10;没有结果时，禁用导出按钮。" aria-label="本轮要求"></textarea>
  <div class="actions">${btn('parse','整理要求','arrow-right','primary')}</div></div>
@@ -158,7 +403,7 @@ function header(){
  if(project&&!paused&&project.listening!==false&&project.sources.some(k=>k!=='manual')){
   const shown=project.sources.filter(k=>k!=='manual')
   const arrived=shown.filter(k=>arrivals.get(k)?.prompt)
-  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令':shown.map(k=>names[k]).join('、')+' · 等待首条指令'
+  const label=arrived.length?'已收到 '+arrived.map(k=>names[k]).join('、')+' 指令'+(pendingTurn(turns)?' · 等待结束通知':' · 本轮已有状态回执'):shown.map(k=>names[k]).join('、')+' · 等待首条指令'
   head.querySelector('.section .fill').insertAdjacentHTML('beforeend','<p class="sourceState">'+safe(label)+'</p>')
  }
  $('#notice').textContent=project?.warnings.join(' ')||''
@@ -174,7 +419,7 @@ function tasksView(){
  const choice=view.find(t=>t.id===focused)||view[0];focused=choice?.id||''
  return `<div class="pair"><div class="surface"><div class="listhead"><div class="row"><h2>验收清单</h2>${btn('clear','清空本轮','','tiny')}</div>
  <div class="tabs">${btn('all','全部 '+rows.length,'',filter==='all'?'active':'')}${btn('open','待处理 '+pending.length,'',filter==='open'?'active':'')}</div></div>
- <div class="listing">${view.map(r=>`<button data-act="focus" data-key="${r.id}" class="item ${choice?.id===r.id?'active':''}"><span class="item-text"><strong>${safe(r.title)}</strong><small>${safe(r.reason)}</small></span>${badge(r.state)}${I('chevron-right')}</button>`).join('')||'<div class="empty">没有待处理项</div>'}</div>
+ <div class="listing">${view.map(r=>`<button data-act="focus" data-key="${safe(r.id)}" class="item ${choice?.id===r.id?'active':''}"><span class="item-text"><strong>${safe(r.title)}</strong><small>${safe(r.binding?.waiting?'已登记，等待新报告。':r.reason)}</small></span>${badge(r.state)}${I('chevron-right')}</button>`).join('')||'<div class="empty">没有待处理项</div>'}</div>
  <div class="row below">${btn('copySummary','复制记录','copy','tiny')}${pending.length?btn('copyPending','复制补验清单','clipboard-list','soft tiny'):''}</div></div>
  ${choice?renderDetail(choice):''}</div>`
 }
@@ -185,7 +430,7 @@ function renderDetail(r){
  <div class="row"><h3>判断依据</h3><div class="actions">${!r.retired?btn('note','补充记录','plus','tiny link'):''}${btn('retire',r.retired?'恢复要求':'撤回要求','','tiny')}</div></div>
  ${r.binding?`<p class="hint">关联用例　${safe(r.binding.test)}<br>受测范围　${safe(r.binding.paths.join('、')||'项目内全部跟踪文件')}</p>`:''}
  ${h.length?h.map(e=>`<div class="line"><div class="row"><b>${safe(e.note?'手工补充':e.state)}</b><time>${stamp(e.at)}</time></div><p>${safe(e.note||e.reason)}</p>${e.note?'':`<small>${safe(e.test)} · ${e.ref.complete?'受测快照 '+safe(e.ref.snapshot.slice(0,9)):'未确认受测版本'}</small>`}</div>`).join(''):'<p class="paneTip">暂无运行证据。添加要求、修改文件或手工说明都不会自动判为通过。</p>'}</div>
- <div class="next"><h3>${r.retired?'已移出本轮':need(r)?'下一步':'已覆盖范围'}</h3><p>${safe(r.retired||(!need(r)?'本结论仅覆盖已关联的用例和范围，不代表其他场景也通过。':r.binding?.waiting?'在原工具中执行对应测试并更新所选报告。助手会自动核对结果。':suggested(r)))}</p>
+ <div class="next"><h3>${r.retired?'已移出本轮':need(r)?'下一步':'已覆盖范围'}</h3><p>${safe(r.retired||(!need(r)?'本结论仅覆盖已关联的用例和范围，不代表其他场景也通过。':r.binding?.waiting?'等待关联用例的最新结果，已有结论暂时保留。':suggested(r)))}</p>
  <div class="actions">${r.retired?'':btn('bind',r.binding?'登记复验':'关联用例','flask-conical','primary')}${need(r)?btn('copyOne','复制补验要求','copy','tiny'):''}</div></div></div>`
 }
 
@@ -202,18 +447,19 @@ function reportsView(){
  ${list.map(c=>`<div class="reportline"><div><b>${safe(c.name)}</b><small>${safe(c.group)}${c.eligible?'':' · 不可单独绑定'}</small>${c.summary?'<small>报告摘要　'+safe(c.summary)+'</small>':''}</div>${badge(c.state)}</div>`).join('')||'<div class="empty">没有需要关注的用例明细。</div>'}</div>`
 }
 function eventView(){
- return `<div class="surface pad"><div class="row"><div><h2>本轮开发记录</h2><small>新指令先整理为候选项，任务停止不会自动宣布通过。</small></div>${btn(project?'sources':'usage','如何接入','plug','soft tiny')}</div>
- ${events.map(e=>`<div class="line"><div class="row"><b>${safe(e.title)}</b><time>${stamp(e.at)}</time></div><p>${safe(e.body)}</p>${e.prompt?`<div class="actions">${btn('take','核对候选要求','list-checks','soft tiny',e.id)}${btn('dismiss','忽略','','tiny',e.id)}</div>`:''}</div>`).join('')||'<div class="empty">选择一个项目，或者在清单中新增要求，即可看到本轮变化。</div>'}</div>`
+ return `<div class="surface pad"><div class="row"><div><h2>本轮开发记录</h2><small>操作说明和重复要求已分流，可手动找回。任务结束不能作为通过依据。</small></div>${btn(project?'sources':'usage','如何接入','plug','soft tiny')}</div>
+ ${events.map(e=>`<div class="line"><div class="row"><b>${safe(e.title)}</b><time>${stamp(e.at)}</time></div><p>${safe(e.body)}</p>${e.prompt?`<div class="actions">${btn('take','核对候选要求','list-checks','soft tiny',e.id)}${btn('dismiss','忽略','','tiny',e.id)}</div>`:e.hiddenPrompt?btn('returnPrompt','手动提取要求','plus','tiny link',e.id):''}</div>`).join('')||'<div class="empty">选择一个项目，或者在清单中新增要求，即可看到本轮变化。</div>'}</div>`
 }
 function draw(){
  const quick=draftText
  header()
  const waiting=events.filter(e=>e.prompt)
- const candidates=waiting.length?interpret(waiting[0].prompt.raw,requirements):[]
+ const candidates=waiting.length?analyzePrompt(waiting[0].prompt.raw,requirements).proposals:[]
  const glimpse=candidates.slice(0,3).map(t=>t.action+' · '+t.title.slice(0,52)+(t.title.length>52?'…':'')).join('　/　')
- area.innerHTML=(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
+ area.innerHTML=workflow()+(waiting.length&&tab==='tasks'?`<div class="section"><div class="fill"><b>收到 ${waiting.length} 条开发指令</b> · ${safe(waiting[0].prompt.source)}<small>${safe(glimpse||"指令需要人工确认。")}</small></div>${btn('take','核对新要求','arrow-right','paper tiny',waiting[0].id)}</div>`:'')+
   (tab==='tasks'?tasksView():tab==='reports'?reportsView():eventView())
  if(quick&&$('#quick'))$('#quick').value=quick
+ persistReview()
 }
 function go(target){tab=target;draw();scrollTo(0,0)}
 function editPrompt(raw=draftText,evt){
@@ -240,13 +486,18 @@ function editPrompt(raw=draftText,evt){
 function preview(raw,evt,override){
  if(!raw.trim())return editPrompt(raw,evt)
  if(raw.length>4200||(!override&&(segments(raw).length>40||segments(raw).some(t=>t.trim().length>420))))return editPrompt(raw,evt),hint('每轮最多 40 项，单项不超过 420 字符，请分批输入。')
- const parts=interpret(raw,requirements,override)
- if(!parts.length)return editPrompt(raw,evt)
+ const picked=override?{proposals:interpret(raw,requirements,override),ignored:[]}:analyzePrompt(raw,requirements)
+ const parts=picked.proposals
+ if(parts.length>40||parts.some(p=>p.title.length>420))return editPrompt(raw,evt),hint('单项长度请在 420 字符内，每次最多 40 项。请分段输入。')
+ if(!parts.length)return modal('未识别出新要求',`<p>内容像是操作说明或已存在的要求。可以返回修改，或保留全部文字自行筛选。</p><div class="inset pre">${safe(raw)}</div><div class="actions">${btn('backAll','手动整理','','soft')}${btn('cancel','返回')}</div>`),$('#panel [data-act=backAll]').onclick=()=>preview(raw,evt,segments(raw))
+
  const prior=requirements.filter(r=>!r.retired).map(r=>[r.id,r.title])
- modal('核对候选要求',`<p class="hint">逐项确认后加入清单。替换会保留旧记录，新要求需要重新核实。最多处理 40 项。</p>
+ modal('核对候选要求',`<p class="hint">确认后一起加入清单。替换会保留旧记录。最多处理 40 项。</p>
+ ${picked.ignored.length?`<details class="suppressed"><summary>已折叠 ${picked.ignored.length} 段操作或重复说明</summary><p>${safe(picked.ignored.join(' / '))}</p>${btn('showIgnored','全部展开并自行筛选','','tiny link')}</details>`:''}
  ${parts.map((r,i)=>`<div class="formitem"><div class="actions"><input type="text" value="${safe(r.title)}" aria-label="要求 ${i+1}">${pick('action'+i,[['新增','新增'],['撤回','撤回'],['替换','替换'],['忽略','忽略']],r.action,'第 '+(i+1)+' 项操作')}</div>
  <div class="prior" ${['新增','忽略'].includes(r.action)?'hidden':''}><label class="field" for="old${i}">原来的要求</label>${pick('old'+i,[['','选择要调整的要求'],...prior],r.previous,'选择原要求')}</div></div>`).join('')}
  <div class="actions formActions">${btn('backEdit','返回原文')}${btn('apply','确认更新清单','check','primary')}</div>`)
+ if(picked.ignored.length)$('#panel [data-act=showIgnored]').onclick=()=>preview(raw,evt,segments(raw))
  $('#panel [data-act=backEdit]').onclick=()=>editPrompt(raw,evt)
  $$('.formitem').forEach((node,i)=>$('#action'+i).onchange=e=>node.querySelector('.prior').hidden=['新增','忽略'].includes(e.target.value))
  $('#panel [data-act=apply]').onclick=()=>{
@@ -266,7 +517,12 @@ function preview(raw,evt,override){
   }
   const records=additions.map(a=>requirement(a.title,sanitize(raw,4200),evt?.prompt?.source||'用户输入'))
   requirements.push(...records)
-  if(evt)evt.prompt=null;else draftText=''
+  if(evt){
+    evt.prompt=null;evt.hiddenPrompt=null
+    for(const pending of events)if(pending.prompt&&!analyzePrompt(pending.prompt.raw,requirements).proposals.length){
+      pending.hiddenPrompt=pending.prompt;pending.prompt=null
+    }
+  }else draftText=''
   push('用户确认清单',`新增 ${records.length} 项，停用 ${oldIds.length} 项。`)
   focused=records[0]?.id||'';filter='all';close();go('tasks')
  }
@@ -274,7 +530,7 @@ function preview(raw,evt,override){
 function bind(){
  const r=currentReq()
  if(!project||paused)return modal('先连接本机项目',`<p>关联用例需要核对受测版本。请先选择或恢复项目，然后跟踪项目内的一份现有 JUnit XML 报告。</p><div class="actions formActions">${btn(project?'pause':'project',project?'恢复跟踪':'选择项目','folder-open','primary')}</div>`)
- const report=reports.slice().reverse().find(d=>d.path===project.reports[0]?.path&&d.hash===project.reports[0]?.hash&&d.kind==='项目报告')
+ const report=watchedReport()
  if(!report)return modal('选择项目内的运行报告',`<p>请在原有测试工具运行一次，保留项目内的 JUnit XML。已有的报告用于选择用例，重跑后再核对结果。</p>${dialogActions('跟踪项目报告','watch')}`)
  if(!project.complete)return toast('项目快照不完整，请先检查读取范围。')
  const tests=report.cases.filter(c=>c.eligible).map(c=>[c.name,c.name])
@@ -290,9 +546,10 @@ function bind(){
  $('#panel [data-act=arm]').onclick=()=>{
    const test=$('#testname').value,paths=[...new Set($('#paths').value.split('\n').map(x=>x.trim()).filter(Boolean))].sort()
    if(!test||!$('#checked').checked)return hint('请选择用例，并确认断言范围。')
-   if(!project?.complete||paused||project.reports[0]?.hash!==report.hash)return hint('项目或报告已变化，请重新登记。')
+   if(!project?.complete||paused||watchedReport()?.id!==report.id)return hint('项目或报告已变化，请重新登记。')
    if(paths.some(p=>!Object.hasOwn(project.files,p)))return hint('部分文件未包含在跟踪范围，请核对相对路径。')
-   const same=r.binding&&test===r.binding.test&&JSON.stringify(paths)===JSON.stringify([...r.binding.paths].sort())
+   if(requirements.some(x=>x!==r&&!x.retired&&x.binding?.path===report.path&&x.binding.test===test))return hint('该用例已经关联其他要求，请分开验证。')
+   const same=r.binding&&report.path===r.binding.path&&test===r.binding.test&&JSON.stringify(paths)===JSON.stringify([...r.binding.paths].sort())
    r.binding={id:same?r.binding.id:uuid(),test,paths,path:report.path,waiting:true,baseline:{ref:snap(project,paths),time:Date.now(),hash:report.hash,mtimeMs:project.reports[0].mtimeMs}}
    push('等候复验',test+' · 请在原工具重新执行，并更新已选择的报告。');close();draw();toast('已登记。请回到原工具执行测试。')
  }
@@ -385,7 +642,7 @@ async function connectTool(key,action){
 }
 
 
-function usage(){modal('选择你的接入方式',`<h3>用自己的工具继续开发</h3><p class="hint">任何客户端都可以粘贴要求、打开报告。当前应用不会读取聊天历史或自动执行项目命令。</p>
+function usage(){modal('选择你的接入方式',`<h3>用自己的工具继续开发</h3><p class="hint">任何客户端都可以粘贴要求、打开报告。不读取聊天历史。仅在你选择并授权测试脚本后才会运行。</p>
  <div class="inset"><h3>自动跟踪复验</h3><p>选项目，添加本轮要求，再选择项目里的 JUnit XML。关联用例后，在原来的工具重跑。报告有更新时，助手会按受测版本核对。</p></div>
  <h3>接收新指令</h3><p class="hint">在 Mac 选择项目后，可按需启用 Claude Code、Qwen Code、Cursor、Codex 或本机命令行。Windows 可使用项目与报告跟踪。其他工具可通过选区快捷键或粘贴分享要求。</p>${dialogActions('选择项目','project')}`)}
 async function sources(){
@@ -433,7 +690,7 @@ function openProject(openConnections=false){
  }
  if(project)return ask('切换项目','切换后会停止当前跟踪并清空本轮要求与证据。','选择新项目',f)
  modal('只读打开项目',`<p>仅在你选择的项目内读取常用源码、配置与测试文件，计算本机内容快照。已知的凭据、链接和生成目录会排除。不要选择含机密的总目录。</p>
- <div class="inset">不会改代码或执行测试。同一目录中已确认且未变的接入会恢复接收。关闭项目即停止，想永久停用请在接入工具中操作。</div>${dialogActions('选择文件夹','continue')}`)
+ <div class="inset">打开时不改代码、不执行测试。同一目录中已确认且未变的接入会恢复接收。关闭项目即停止，想永久停用请在接入工具中操作。</div>${dialogActions('选择文件夹','continue')}`)
  $('#panel [data-act=continue]').onclick=f
 }
 function importLocal(file){
@@ -450,7 +707,7 @@ function act(a,k){
  const r=currentReq()
  switch(a){
  case 'cancel':host?.cancelModel();close();break
- case 'privacy':modal('本机处理范围','<p>要求与测试结果只在这次会话中保存。一键接入时，会保存本项目的通知配置和本机接入记录，可在接入工具中停用或移除。未授权时不读取项目，不监听剪贴板，不执行导入记录中的命令。完全退出后清空。</p><div class="inset">桌面设置可自愿开启全局选区快捷键、托盘和本机模型。启用模型只会在点击模型拆分时发送这次提供的指令。</div><p>请勿粘贴凭据。报告只显示用例名称、分组、状态和简短原因，不显示完整日志。此工具不能替代实际业务验收。</p>');break
+ case 'privacy':modal('本机处理范围','<p>默认只在本轮处理。选择开启本机留存后保留项目要求和复验摘要 30 天。一键接入时，会保存本项目的通知配置和本机接入记录，可在接入工具中停用或移除。未授权时不读取项目，不监听剪贴板，不执行导入记录中的命令。完全退出后清空未留存内容。</p><div class="inset">桌面设置可自愿开启全局选区快捷键、托盘和本机模型。启用模型只会在点击模型拆分时发送这次提供的指令。</div><p>请勿粘贴凭据。报告只显示用例名称、分组、状态和简短原因，不显示完整日志。此工具不能替代实际业务验收。</p>');break
  case 'usage':usage();break
  case 'projectInfo':if(project)modal('当前读取范围',`<p class="pre">${safe(project.root)}</p><div class="inset"><h3>${Object.keys(project.files).length} 个文件 · 本轮变更 ${project.changes.length} 个</h3><small>最后检查 ${stamp(project.checkedAt)} · ${paused?'已暂停':'按内容快照核对'}</small><small>报告　${safe(project.watchReports.join('、')||'未选择')}</small><small>事件　${safe(project.sources.map(k=>names[k]).join('、')||'未接收')}</small></div>
  <div class="scrollList">${project.changes.map(c=>`<div class="reportline">${safe(c.path)}<small>${safe(c.status)}</small></div>`).join('')||'<p class="hint">尚无本轮变更</p>'}</div><p class="hint">只对纳入范围的文件计算快照，外部依赖和运行环境需另行核对。</p><div class="actions formActions">${btn('project','切换项目','folder-open','soft')}${btn('cancel','返回')}</div>`);break
@@ -468,6 +725,49 @@ function act(a,k){
  case 'guide':guide(k);break
  case 'allow':run(()=>host.sources($$('input[name=source]:checked').map(el=>el.value)),'接收范围已更新');break
  case 'refresh':run(()=>host.refresh(),'已刷新项目');break
+ case 'returnPrompt':{
+   const ev=events.find(e=>e.id===k)
+   if(ev?.hiddenPrompt){ev.prompt=ev.hiddenPrompt;ev.hiddenPrompt=null;editPrompt(ev.prompt.raw,ev)}
+   break
+ }
+ case 'batchReport':{
+   if(paused)return
+   void (async()=>{
+    let proceed=false
+    await run(async()=>{const answer=await host.chooseReport(false);proceed=answer.ok;return answer})
+    if(proceed&&watchedReport())batch()
+    else if(proceed)toast('未能读取该报告，请检查文件格式。')
+   })();break
+ }
+ case 'batch':batch();break
+ case 'runSettings':settingsRun();break
+ case 'runNow':void executeChecks();break
+ case 'grant':case 'grantAuto':void chooseRunner(a==='grantAuto');break
+ case 'offRun':{
+   clearAuto();void host.stopRunner(project.worktree);close();draw();toast('已停止运行并撤销本轮授权。');break
+ }
+ case 'keepHistory':
+   if(hasPrior)ask('替换已有本机记录？','将用本轮清单替换当前项目上次保存的摘要。原摘要将无法恢复。','替换并开启',enableHistory)
+   else enableHistory()
+   break
+ case 'deleteHistory':
+   ask('清除本项目的本机记录？','只删除助手保存的历史摘要。本轮清单仍可使用，退出后不会恢复。','确认清除',async()=>{
+    const tree=project.worktree;retention=false
+    const result=await host.reviewHistory(tree,'clear').catch(()=>({ok:false}))
+    if(project?.worktree!==tree)return
+    if(result.ok){lastSaved='';savingError='';hasPrior=false}
+    else{retention=true;savingError='未能删除历史，留存仍然开启。请检查本机权限。'}
+    draw();toast(result.ok?'已删除历史摘要并关闭留存。':savingError)
+   });break
+ case 'rearm':{
+  const report=watchedReport(),bound=autoRows()
+  if(!report||!bound.length)return batch()
+  try{
+   const n=armAll(requirements,bound.map(t=>[t.id,t.binding.test]),project,report,uuid,Date.now(),snap)
+   push('一键登记复验',n+' 项已登记。');runText='等待已选报告更新，请在原工具里重跑。';draw()
+  }catch(e){toast(e.message)}
+  break
+ }
  case 'watch':case 'unwatch':
   if(paused)return hint('请先恢复跟踪。')
   run(async()=>{
@@ -476,7 +776,7 @@ function act(a,k){
     return res
   },a==='watch'?'请回到清单关联用例。':'已停止跟踪这份报告。');break
  case 'clear':case 'disconnect':
-  ask(project?'关闭项目并清空？':'清空本轮？','本轮要求、记录和证据将从内存清除，不影响源文件。','确认清空',async()=>{
+  ask(project?'关闭项目并清空？':'清空本轮？','本轮内容将从内存清除，已留存的本机摘要和源文件不受影响。','确认清空',async()=>{
    if(project)await host.disconnect()
    reset();draw()
   });break
@@ -502,7 +802,7 @@ function act(a,k){
   });break
  case 'copyOne':copy(requestText([annotated().find(t=>t.id===focused)]));break
  case 'copyPending':copy(requestText(todo()));break
- case 'copySummary':copy(['编程验收记录 · '+(project?tLabel(project.root):'本轮任务')+(paused?'（跟踪已暂停）':''),...annotated().map((r,i)=>`${i+1}. ${r.title}（${r.state}）\n${r.reason}${r.binding?'\n用例　'+r.binding.test:''}`),'只覆盖所列要求和已关联的测试，未自动执行或发布。'].join('\n\n'));break
+ case 'copySummary':copy(['编程验收记录 · '+(project?tLabel(project.root):'本轮任务')+(paused?'（跟踪已暂停）':''),...annotated().map((r,i)=>`${i+1}. ${r.title}（${r.state}）\n${r.reason}${r.binding?'\n用例　'+r.binding.test:''}`),'仅覆盖所列要求和关联用例，未发布项目。'].join('\n\n'));break
  case 'take':case 'dismiss':{
    const entry=events.find(e=>e.id===k)
    if(!entry?.prompt)return
@@ -529,7 +829,12 @@ panel.addEventListener('cancel',()=>host?.cancelModel())
 host?.onUpdate(projectUpdate)
 host?.onControl(s=>{
  if(s==='disconnected')reset()
- if(s==='paused'||s==='resumed'){arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
+ if(s==='runner-off'){
+  const wasActive=!!permit;clearAuto()
+  if(wasActive)runText='入口或报告已变化，测试授权已停止。请检查后重新授权。'
+  for(const r of requirements)if(r.binding)r.binding.waiting=false
+ }
+ if(s==='paused'||s==='resumed'){turns.clear();clearAuto();arrivals.clear();close();paused=s==='paused';for(const r of requirements)if(r.binding)r.binding.waiting=false}
  if(s==='连接失败'){paused=!!project;toast('请重新选择项目。')}
  draw()
 })
@@ -539,4 +844,3 @@ host?.onSelection(text=>{
  else{editPrompt();hint(text?.length>4200?'选区过长，请分段提供。':'未取得选中文字，请手工粘贴。')}
 })
 draw()
-
