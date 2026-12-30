@@ -20,6 +20,7 @@ const runtime = devDependencies.electron;
 const products = {
   code: { title: '编程验收助手', files: ['code/index.html', 'code/app.js', 'code/engine.mjs', 'code/style.css',
     'desktop/detect.cjs','desktop/connections.mjs','tracker/integration.mjs',
+    'desktop/runtime.mjs','desktop/suites.mjs','desktop/generator.mjs','code/contracts.mjs','code/cases.mjs',
     'desktop/test-runner.mjs','desktop/archive.cjs','code/requirements.mjs','code/verification.mjs',
     ...['index', 'project', 'cli', 'setup', 'bridge'].map(name => 'tracker/' + name + '.mjs')] },
   text: { title: '改稿校对助手', files: ['text/index.html', 'text/text.css', 'text/app.mjs', 'text/engine.mjs'] },
