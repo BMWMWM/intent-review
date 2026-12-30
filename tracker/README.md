@@ -1,6 +1,6 @@
 # 编程验收助手的本机接入与停用
 
-[下载 v0.11.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.0) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/examples-multilang.zip)
+[下载 v0.11.1](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.1) · [查看一键接入图解](../docs/code-guide.md#connect) · [下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.1/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.1/examples-multilang.zip)
 
 **Apple 芯片 Mac** 可以按项目接入 Codex、Cursor、Claude Code 和 Qwen Code。**Windows x64** 支持粘贴要求、选区快捷键和项目报告跟踪，暂不接收客户端或命令行事件。两个系统都能跟踪一份项目内的 JUnit XML，核对多项要求，也可以授权运行可信脚本。只看报告可以直接拖入文件。
 
@@ -158,7 +158,7 @@ Mac 安装包中，已授权项目的启动或提交事件可在助手未运行�
 1. 保持助手和目标开发工具打开同一项目根目录。点 **工程测试**，用 pytest、Maven 或 Gradle 跑通当前版本。原有失败和执行错误需先解决，全部跳过或只有旧报告也不能作为起点。
 2. 点 **AI 协作**，选择本轮使用的工具。默认只补测。允许新增用例失败后尝试修复一次时，勾选该项。点 **启用本轮协作**，核对项目、工具、环境和原有测试，再点 **允许补测** 或 **允许一次修复**。
 3. 看到 **等待开发任务** 后，在原会话提出业务需求，并说明允许改动的范围。请避免同时让其他会话操作本项目。缺少原始提交时，单次模式仍可使用 **查看本轮说明** 中的专用标记。标记仅本轮有效。Codex 项目自动验收无需标记。
-4. 原工具补测并提交后，助手核对变更并运行整套。建议新建测试文件。扩展旧文件只在末尾追加方法，Java 放在类的最后一个右大括号前。新增 1 至 40 个实际运行的用例，使用简短唯一的英文方法名，可含数字和下划线。
+4. 原工具补测并提交后，助手核对变更并运行整套。建议新建测试文件。Python 仅在文件末尾追加。Java 可在普通类中插入独立的新测试方法，保留原有方法、顺序、导入、注解和其他内容。新增 1 至 40 个实际运行的用例，使用简短唯一的英文方法名，可含数字和下划线。
 5. 仅当你已允许一次修复、旧用例状态保持一致且新增断言失败时，助手才向原会话返回失败数量和有限的用例短名，不附原始日志。修复只允许改业务实现，不能修改或删除测试。复验仍失败、测试集合变化、结果不可靠或超出范围时，转为人工核对。
 
 每轮最长 20 分钟。点 **停止协作** 可结束本轮。暂停、切换项目或退出后需重新授权。助手不改变原工具的文件权限，也不自动回滚变更，请检查实际修改和测试依据。[查看练习与操作细节](../docs/code-guide.md#collaboration)
