@@ -5,7 +5,7 @@
 - **改稿校对助手**　对照原稿、改稿和修改要求，发现数字、条件、责任人和承诺的变化。可以只恢复改错的一处。
 - **编程验收助手**　把开发要求与实际测试结果对应起来，找出失败、漏测或改代码后需要重跑的项目。
 
-## 编程验收助手 v0.10.1
+## 编程验收助手 v0.11.0
 
 **在 Mac 上给项目授权后，直接在 Codex 里说业务需求。** 例如，在 [Maven 阶梯折扣](examples/Maven阶梯折扣/) 的副本里说一句话就可以开始。
 
@@ -21,10 +21,21 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 
 日常直接在 Codex 对话即可，无需提及测试或验收，也无需复制说明、发送标记或逐轮开启协作。
 
+### 新需求会影响原有功能吗？
+
+在 Mac 的 **Codex 自动验收** 中，可以按项目选择两项功能。**两项默认关闭，可以分别开启。**
+
+- **独立 AI 审查**　使用本机已登录的 Codex，另开只读临时会话，对照本轮需求、实际断言和相关实现寻找遗漏。无需另配模型 API 密钥。每轮最多调用一次，使用现有额度。核对过的业务文字、选定的源码与测试片段、文件名及启用后符合条件的历史摘要会发到 Codex 模型服务。仅在允许分享这些内容的项目开启。
+- **项目业务记忆**　在本机保留最近 20 条符合条件的通过记录，包括业务摘要、关联用例名和时间。即使不开独立审查，助手也会在后续运行中核对关联用例是否仍然通过。
+
+例如，在已有运费模块的工程先说“满 100 元免运费，不足 100 元收 6 元。”等本轮通过后，再说“优惠券可以和包邮一起用，包邮资格按抵扣前金额计算。”值得关注的是，订单原价恰好 100 元、用券后 90 元时，是否仍免运费。独立审查可以提出这样的候选场景，实际结论还要看补充用例和运行报告。
+
+[查看开启条件、旧功能影响与记忆管理](docs/code-guide.md#independent)
+
 ### 首次设置
 
 1. 在助手首页点 **Codex 自动验收**，选择 Codex 打开的同一个工程根目录。支持已有 pytest、Maven 或 Gradle 测试的项目。
-2. 默认只补测。若允许新增断言失败时请原会话修复业务代码，勾选每轮最多一次修复。点 **使用默认环境开启**，也可选择安装目录或可执行文件。
+2. 默认只补测。按需勾选 **独立 AI 审查**、**项目业务记忆**。若允许新增用例失败时请原会话修复业务代码，另行勾选每轮最多一次修复。点 **使用默认环境开启**，也可选择安装目录或可执行文件。
 3. 按提示确认项目通知，核对工程、工具和报告路径后点 **允许自动补测** 或 **允许自动验收和修复**。首次会运行原有测试，建立后续比较用的基准。
 4. 到 Codex 的 **设置 → Hooks** 逐项审核会话启动、指令提交、结束和中断通知。等助手显示 **自动验收已就绪**，在同一工程根目录新开一个没有旧指令的本地对话，再发上面的业务需求。
 
@@ -34,7 +45,7 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 
 再看[业务规则与样例](docs/code-guide.md#coverage)和 **测试报告**。助手会对照本轮新增且实际通过的 Java、Python 测试，检查角色、状态和边界条件是否有依据。源码风险提示供排查，能否复现还要看实际断言。无法确认的条件会保留为待核对项，即使已有测试都通过了，也要单独检查。
 
-**下次使用**　只有你为该项目确认过自动验收，助手才会在重开项目或收到相应 Codex 事件时尝试恢复。Mac 安装包支持由会话启动或提交事件唤醒，具体取决于客户端版本、信任设置和事件送达情况。助手会重新核对项目、接入、构建配置和本机环境，必要时重跑基准。点 **自动验收设置 → 撤销项目授权** 可关闭后续自动运行。
+**下次使用**　只有你为该项目确认过自动验收，助手才会在重开项目或收到相应 Codex 事件时尝试恢复。Mac 安装包支持由会话启动或提交事件唤醒，具体取决于客户端版本、信任设置和事件送达情况。助手会重新核对项目、接入、构建配置和本机环境，必要时重跑基准。项目空闲时可从 **自动验收设置 → 查看业务记忆 → 清空记忆** 删除已存摘要。**撤销项目授权** 会停止后续自动运行，并清除该项目的业务记忆。
 
 [首次设置和恢复条件](docs/code-guide.md#automatic) · [升级旧版接入](tracker/README.md#upgrade) · [排查未收到指令](docs/code-guide.md#troubleshooting)
 
@@ -53,9 +64,9 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 
 **只想协作一次**　仍可使用 v0.6.0 的 **AI 协作**，支持 Mac 上的 Codex 和 Claude Code。先运行 **工程测试**，再按任务启用一次，20 分钟内有效。升级不会把原有接入变成长期执行授权。[查看单次协作](docs/code-guide.md#collaboration)
 
-**从旧版升级**　复制需要保留的记录，完全退出旧版，在原位置替换编程验收助手。要使用新版项目授权，点 **Codex 自动验收**，按提示更新并重新审核通知。普通接入仍可在 **接入工具** 管理。改稿校对助手无需更换。
+**从旧版升级**　复制需要保留的记录，完全退出旧版，在原位置替换编程验收助手。原有自动验收授权不会自动开启新功能。工程就绪后点 **自动验收设置 → 调整授权**，勾选需要的功能并确认。尚未授权的项目点 **Codex 自动验收**，按提示审核新增或变更的通知。普通接入仍可在 **接入工具** 管理。改稿校对助手无需更换。
 
-[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/intent-code-macos-arm64.zip)
+[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/intent-code-macos-arm64.zip)
 
 ## 下载安装
 
@@ -64,9 +75,9 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 | 应用 | Mac · Apple 芯片 | Windows · x64 | 图文说明 |
 | --- | --- | --- | --- |
 | 改稿校对助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-windows-x64.zip) | [如何核对和恢复文稿](docs/text-guide.md) |
-| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
+| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
 
-[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/examples-multilang.zip) · [版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.10.1) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/SHA256SUMS.txt)
+[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/order-example.zip) · [下载多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/examples-multilang.zip) · [版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.11.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/SHA256SUMS.txt)
 
 1. **Mac** 使用 Apple 芯片和 macOS 13 或以上版本。双击 ZIP 解压，打开同名应用。需要接入编程客户端时，先把应用移到固定位置，避免以后配置路径失效。
 2. **Windows** 右键选择“全部解压”。打开解压后的文件夹，运行同名 `.exe`，保留旁边的文件和目录。
@@ -87,11 +98,11 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 
 ## 试一次编程验收
 
-**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
+**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
 
 **想验证修复是否有效？** 按[订单练习教程](docs/code-guide.md)在副本里登记三条要求，授权运行推荐的 `运行.mjs`。看到两项通过、一项失败后，把 `订单.mjs` 中的 `const selected = orders` 改成 `const selected = filter(dept)`。保存后等自动复验，预期三项都通过。桌面包自带 Node.js。
 
-**想找到已有测试漏掉的临界值？** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.10.1/examples-multilang.zip)，单独打开 [Maven 阶梯折扣](examples/Maven阶梯折扣/) 或 [Gradle 配送费](examples/Gradle配送费/) 的副本。先跑原有测试，再生成文档中写明的临界值测试，最后改一行代码复验。需要本机 JDK 17 及以上版本和相应构建工具，运行时可能联网下载依赖。
+**想找到已有测试漏掉的临界值？** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.11.0/examples-multilang.zip)，单独打开 [Maven 阶梯折扣](examples/Maven阶梯折扣/) 或 [Gradle 配送费](examples/Gradle配送费/) 的副本。先跑原有测试，再生成文档中写明的临界值测试，最后改一行代码复验。需要本机 JDK 17 及以上版本和相应构建工具，运行时可能联网下载依赖。
 
 **想从零生成测试？** 合集中的 [Python 折扣](examples/Python折扣/) 和 [Java 运费](examples/Java运费/) 只带一个业务文件和三行可粘贴的要求。分别需要本机 Python 3 或 JDK 11 及以上版本，适合先体验单文件测试。
 
@@ -100,11 +111,11 @@ Codex 根据需求和源码补写测试，助手在本机运行整套测试，�
 ## 使用边界
 
 - **授权运行**　只选择可信项目和环境。脚本与依赖以当前账户权限运行，可能读写文件和访问网络。普通脚本和单次协作只限本轮。开启 Codex 自动验收后，暂停或退出会停止当前运行，项目授权仍保留。
-- **工程测试**　首次工程测试最多 5 分钟，后续复验每次最多 2 分钟。同次运行授权内可复用构建依赖。助手不读取个人仓库凭据，私有依赖可能需要在原环境自行运行。
+- **工程测试**　首次工程测试最多 5 分钟，后续复验每次最多 2 分钟。同次运行授权内可复用构建依赖。单次报告最多 12000 条用例明细，单份和汇总 XML 各限 2 MiB，工程原始报告合计最多 16 MiB。助手不读取个人仓库凭据，私有依赖可能需要在原环境自行运行。
 - **源码分析。** 仅在本机静态读取，不执行项目、不上传源码。静态线索不能证明测试覆盖率。Codex 自动验收和单次协作都遵循原工具的权限和数据处理方式。
-- **本机留存。** 默认关闭项目会清空本轮材料。点 **运行与留存 → 开启本机留存** 可为每个项目保留一份摘要，含每项最近 15 条结果。清单摘要和项目自动验收授权分别管理，关闭留存不会撤销授权。普通对话验收可选 **保留历史，另开一轮** 暂用空清单。30 天未更新的摘要在启动或下次读取时清理。原始对话、手工备注、完整报告和运行授权不存入摘要。
+- **本机留存。** 默认关闭项目会清空本轮材料。点 **运行与留存 → 开启本机留存** 可为每个项目保留一份摘要，含每项最近 15 条结果。清单摘要和项目业务记忆分别管理，关闭清单留存不会清除业务记忆，也不会撤销项目授权。普通对话验收可选 **保留历史，另开一轮** 暂用空清单。30 天未更新的摘要在启动或下次读取时清理。原始对话、手工备注、完整报告和运行授权不存入摘要。
 - **保护资料。** 默认不读取历史会话、剪贴板历史或整台电脑。只选择允许读取的项目和文本。文件名过滤及内容遮盖无法识别所有敏感信息，请先脱敏。
-- **按需启用模型。** 本地规则可以独立工作。只有在设置中选择本机 Ollama 后，主动点击模型功能才会向该服务提交当次材料。请确认本机服务可信且已关闭云端功能。
+- **按需启用模型。** 不开启独立 AI 审查也可以使用本地规则。原有的 Ollama 功能另行设置，只有主动点击才会向本机 Ollama 提交当次材料。请确认本机服务可信且已关闭云端功能。
 - **理解验证范围。** 普通自动验收只自动关联符合条件的唯一同名用例。普通对话验收有待复验的文件变化时，若等不到结束通知，15 秒没有新变化后可按文件快照复验。请核实测试实际检查的内容。使用其他框架、自定义命令或特殊环境的项目，可自行运行并导入 JUnit XML。[支持的入口和报告](docs/code-guide.md#runtimes)
 
 ## 从源码运行
