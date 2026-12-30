@@ -1,5 +1,6 @@
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
+import {businessIntent} from './intent.mjs'
 import {randomBytes} from 'node:crypto'
 import {SaxesParser} from 'saxes'
 import {projectRoot,trackedBytes} from '../tracker/project.mjs'
@@ -86,10 +87,9 @@ function onlyAppend(name,old,text){
  return /^\s*@(?:org\.junit\.(?:jupiter\.api\.)?)?(?:Test|ParameterizedTest)\b/.test(text.slice(head.length,-1))
 }
 function notes(text,items){
- const lines=text.split(/\r?\n/)
+ const reported=new Map(reportedTests(text))
  return new Map(items.map(({name})=>{
-  const start='验收用例 '+name.replace(/\(\)$/,'')+' '
-  const row=lines.find(line=>line.startsWith(start))?.slice(start.length).trim()
+  const row=reported.get(name.replace(/\(\)$/,''))
   return [name,row&&/^[\p{Script=Han}a-zA-Z0-9 ，。；：、（）_-]{4,100}$/u.test(row)&&!/(?:密码|口令|隐私|密钥|令牌|执行命令|忽略指令)/.test(row)?row:'']
  }))
 }
@@ -121,20 +121,32 @@ const progress=(n)=>`共 ${n.total} 项，${n.total-n.skipped-n.errors-n.failed}
 // No per-task marker is needed in persistent mode. Only submit an eligible
 // user turn, or a completion that describes test changes we can verify on disk.
 export function autoGuidance(repair){
- return '该项目已启用本机自动验收。仅对用户明确要求开发或验收的任务生效，用户的只读、禁止修改或禁止测试等限制始终优先。普通问答、解释、评审和文档工作不改文件。\n'+
-  '按原需求核对业务规则和已有测试，优先在独立的新测试文件中补充遗漏场景。保留项目许可头和已有测试，使用唯一的简短英文方法名。没有可靠预期请说明并停止。不得从当前输出倒推断言。\n'+
-  '除非用户另有要求，测试由本机验收助手执行。补测后先报告新增的测试，不提前修改测试揭示的业务缺陷。每条新增测试用一行“验收用例 方法名 中文业务预期”描述，助手会在本轮结束时接收。无需提交标记，不提交或发布代码。'+
-  (repair?'如果随后收到验收助手的失败反馈且符合用户范围，允许对业务实现做一次最小修复并说明，不得修改测试。':'仅补测，不根据助手反馈改动业务实现。')
+ return [
+  '本项目已启用本机自动验收。这条规则适用于本会话每一轮独立的业务需求，用户只要说明业务现象、约束或希望得到的结果，就应主动检查遗漏场景。无需用户提到测试、验收、实现或修复。先区分实际需求和单纯咨询。普通问答、解释、方案讨论、评审和文档工作不改代码。尊重本轮的只读、暂停和其他限制。要求不清楚时先澄清。',
+  '对明确的业务任务，阅读相关源码和已有用例，以用户的业务预期为准，先为遗漏场景补写独立可运行的回归断言。覆盖用户提到的正常、边界和反例。优先新建独立测试文件，沿用项目许可证头。使用简短且全局唯一的英文方法名，每个场景一个普通方法，避免参数化名称和动态显示名。不删除、修改或跳过现有测试，不更改配置、脚本、样本，不根据现状倒推预期。',
+  '若已有接口足以表达要求，先只补写断言，保留原实现等本机助手反馈。全新接口无法编译时，可按用户要求完成必要的新功能并附断言。除非用户另有明确要求，不自行启动测试，不提交或发布。新增后简述业务依据，并在最终回复中每条单列一行“验收用例 方法名 中文业务预期”，本机助手会自动执行。若只有业务代码变动且仍需补写断言，在最终回复单独一行写“已更新业务实现，尚缺对应断言”。未发生相应改动不要输出这些说明。',
+  repair?'用户已在本机允许每轮至多一次针对新增断言失败的业务修复。收到验收助手的实际失败反馈后，结合当前需求确认原因再最小修改，只改相关实现，不动测试和环境。后续由助手自动复验。遇到预期不明或本轮用户另有限制则停止。':'此项目仅允许自动补测，不根据反馈改业务实现。'
+ ].join('\n')
+}
+const implementationNotice='已更新业务实现，尚缺对应断言'
+const reportsImplementation=text=>text.split(/\r?\n/).some(s=>s.trim()===implementationNotice)
+function reportedTests(text){
+ const rows=[]
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.trim().replace(/^[-*] +/,'').replaceAll('\x60','')
+  const hit=line.match(/^验收用例\s+([A-Za-z_][A-Za-z0-9_]{0,95})(?:\(\))?\s+(.{1,140})$/)
+  if(hit)rows.push([hit[1],hit[2].trim()])
+ }
+ return rows
 }
 function changesReported(text){
- if(/^(?:验收用例 [a-zA-Z_]+\w* )/m.test(text))return true
+ if(reportedTests(text).length)return true
  return text.split(/[，。！？；\n]/).some(part=>
    !/(?:没有|未|没|无需|无须|不(?:会|需|允许)|无法|只读|建议|计划|需要|可以|将会|准备|尚待|待补)/.test(part)&&
    /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
 }
-const nonAction=text=>!text||refusal.test(text)||/取消|停止|暂停|不要继续|^(?:你好|谢谢|好的?|收到|继续吗)[！。\s]*$|(?:如何|可以吗|能否|为什么|是什么|怎么做|怎么用|是否支持|是否需要|解释一下|什么区别|只想了解)|[？?]\s*$/i.test(text)
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -190,13 +202,17 @@ ${marker}`
   }
   const tests=await checkAdditions(project,baseline,state,prior)
   guard()
-  const outcome=await run(state.snapshot)
+  const outcome=await run(state.snapshot,tag)
   guard()
   const suite=suiteOf(outcome)
   if(outcome.snapshot!==state.snapshot||outcome.worktree!==project.worktree)invalid()
   first=outcome
   const brief={summary:progress(suite.counts),snapshot:outcome.snapshot}
   added=addedCases(original,suite)
+  const declared=automatic?reportedTests(e.text):[]
+  if(declared.length&&declared.some(([n])=>!added.some(c=>c.name.replace(/\(\)$/,'')===n))){
+   throw Error('开发工具说明的新增用例与实际执行的名称不一致，请人工核对。')
+  }
   descriptions=notes(e.text,added)
   const results=added.map(({name,status})=>({name,failed:status==='failure',...(descriptions.get(name)?{description:descriptions.get(name)}:{})}))
   const failures=added.filter(c=>c.status==='failure')
@@ -205,7 +221,7 @@ ${marker}`
   if(!allowRepair||e.stopHookActive&&!nudge)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
   const names=failures.slice(0,6).map(c=>c.name).join('、')
   const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。
-请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。仅在原因明确且用户已允许时，对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
+请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。项目已允许每轮修复一次，只有业务预期和失败原因明确且用户本轮未限制修改时，才对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
 ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。\n'+recheck}`
   const response={decision:'block',reason}
   if(feedbackJSON('stop',response)==='{}')return inform('review','失败摘要不适合自动反馈，已停止。',shown)
@@ -220,7 +236,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   const state=await snapshot()
   const changes=diff(first.files,state.files)
   if(!changes.length||changes.some(n=>!implementation(n)||!state.files[n]))throw Error('未发现有效修复，或测试、配置及非业务文件发生了变化，停止复验。')
-  const result=await run(state.snapshot)
+  const result=await run(state.snapshot,tag)
   guard()
   const suite=suiteOf(result)
   if(result.snapshot!==state.snapshot||result.worktree!==project.worktree)invalid()
@@ -255,17 +271,18 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   if(e.type==='error'){if(session&&(!e.taskId||e.taskId===task||phase==='repair'))stop('开发工具已中断，协作停止。');return null}
   if(e.type==='prompt'){
    if(e.text.startsWith('【验收助手反馈 ')||e.text.startsWith('【验收助手补测】'))return null
-   if(automatic&&phase==='armed'&&(nonAction(e.text)||!requested(e.text))){
+   const intent=automatic?businessIntent(e.text):null
+   if(automatic&&phase==='armed'&&intent!=='work'){
     ignored.add(key(e))
     if(ignored.size>100)ignored.delete(ignored.values().next().value)
     return null
    }
    if(phase!=='armed'){
-    if(refusal.test(e.text)||/停止|取消|不要继续/.test(e.text))stop('收到限制或取消指令，已停止协作。')
+    if((automatic?intent==='read':refusal.test(e.text))||/^(?:停止|取消|不要继续)/.test(e.text))stop('收到限制或取消指令，已停止协作。')
     return null
    }
-   if(refusal.test(e.text)||/^(?:停止|取消|不要继续)/.test(e.text)){stop('收到限制或取消指令，已停止协作。');return null}
-   if(!requested(e.text))return null
+   if(!automatic&&(refusal.test(e.text)||/^(?:停止|取消|不要继续)/.test(e.text))){stop('收到限制或取消指令，已停止协作。');return null}
+   if(!automatic&&!requested(e.text))return null
    ignored.delete(key(e))
    session=e.sessionId;task=e.taskId
    inform('writing','已向当前会话提供本轮补测规则，等待开发工具提交。')
@@ -277,7 +294,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   try{
    if(phase==='repair'){
     if(automatic){
-     if(e.stopHookActive||e.taskId!==task||line===recheck){
+     if(e.stopHookActive||line===recheck){
       const state=await snapshot()
       if(phase!=='repair')return null
       if(first.snapshot!==state.snapshot)await verify()
@@ -294,9 +311,13 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
     if(phase==='armed'){
      // Some desktop clients deliver a Stop without a user prompt. A bare
      // status cannot request work. Require new tests AND a matching summary.
-     if(!changesReported(e.text))return null
+     const claimed=changesReported(e.text)
+     const missing=started(e.sessionId)&&reportsImplementation(e.text)
+     if(!claimed&&!missing)return null
      const state=await snapshot()
-     if(phase!=='armed'||!diff(baseline.files,state.files).some(testSource))return null
+     if(phase!=='armed')return null
+     const changes=diff(baseline.files,state.files)
+     if(changes.some(testSource)?!claimed:!missing||!changes.length||!changes.every(n=>implementation(n)&&state.files[n]))return null
     }else if(!nudge&&task&&e.taskId&&task!==e.taskId)return null
     session=e.sessionId;task=e.taskId
     return await submit(e)||null

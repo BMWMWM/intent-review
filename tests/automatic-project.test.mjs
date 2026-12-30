@@ -51,9 +51,9 @@ async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true
   const checked={root,worktree,entry:'test_base.py',kind:'pytest',reportPath:'验收助手-pytest.xml',runtimeLabel:'pytest'}
   const calls=[],updates=[],review=[],saved=[],aborts=[]
   let connected=true,valid=true
-  const run=async revision=>{
+  const run=async (revision,owner,roundId)=>{
     const state=await refresh()
-    calls.push({revision,snapshot:state.snapshot})
+    calls.push({revision,roundId,snapshot:state.snapshot})
     const response=steps[calls.length-1]
     return typeof response==='function'?response(state):receipt(state,response)
   }
@@ -436,4 +436,70 @@ test('补测总结明确但原有用例被跳过或丢失，必须转人工，�
     assert.equal(f.review.at(-1).repairRequested,false)
     assert.equal(f.mode.status().phase,'attention')
   }
+})
+
+test('同会话三条纯业务需求独立执行，跳过只读问题，复验与初测共用本轮标识',async t=>{
+  const all=[...both,'test_third']
+  const f=await fixture(t,{steps:[failed(first),{names:first},failed(both),{names:both},{names:all}]})
+  await f.mode.begin()
+  assert.ok(await f.start())
+  const requests=['订单满五十元免运费。','退款订单运费必须保持原样。','只解释一下运费怎么算，不动文件。','配送费不能重复收取。']
+  for(const [i,text] of requests.entries()){
+    const meta={taskId:'order'+i}
+    const reply=await f.prompt(text,meta)
+    if(i===2){
+      assert.equal(reply,null)
+      assert.equal(await f.submit('test_third',meta),null)
+      assert.equal(f.calls.length,4)
+      assert.equal(f.mode.busy(),false)
+      continue
+    }
+    assert.equal(reply.hookSpecificOutput.hookEventName,'UserPromptSubmit')
+    const name=all[i===3?3:i+1]
+    await f.add(name)
+    const result=await f.event('stop','- 验收用例 `'+name+'()` '+text,meta)
+    if(i<2){
+      assert.equal(result.decision,'block')
+      assert.match(result.reason,new RegExp(name))
+      await f.change(i?'0 if n>=50 else 6':'0 if n >= 50 else 6')
+      assert.equal(await f.finish(meta),null)
+    }else assert.equal(result,null)
+    await f.ready()
+  }
+  const ids=f.calls.map(entry=>entry.roundId)
+  assert.ok(ids.every(Boolean))
+  assert.equal(new Set(ids).size,3)
+  assert.deepEqual(ids,[ids[0],ids[0],ids[2],ids[2],ids[4]])
+  assert.equal(f.saved.length,3)
+  assert.equal(f.mode.status().total,4)
+})
+
+test('缺少用户原文的会话只在已送达启动规则、确有业务改动和独立声明同时存在时催补一次',async t=>{
+  const f=await fixture(t,{steps:[failed(first),{names:first}]})
+  const notice='已更新业务实现，尚缺对应断言'
+  await f.mode.begin()
+  await f.start()
+  assert.equal(await f.event('stop',notice,{taskId:'unchanged'}),null)
+  await f.change('6 if n <= 50 else 0')
+  assert.equal(await f.event('stop',notice,{sessionId:'different'}),null)
+  assert.equal(await f.event('stop','示例：'+notice,{taskId:'quoted'}),null)
+  assert.equal((await f.event('stop',notice)).decision,'block')
+  assert.equal(await f.event('stop',notice),null)
+  await f.add('test_first')
+  assert.equal((await f.submit('test_first',{stopHookActive:true})).decision,'block')
+  await f.change('6 if n < 50 else 0')
+  await f.finish()
+  await f.ready()
+  assert.equal(f.calls.length,2)
+  assert.equal(f.review.filter(x=>x.phase==='writing').length,1)
+})
+
+test('具名声明与实际报告不符时拒绝反馈和更新基准，即使新增断言失败',async t=>{
+  const f=await fixture(t,{steps:[failed(first)]})
+  await f.mode.begin()
+  await f.add('test_first')
+  assert.equal(await f.submit('wrong_case'),null)
+  assert.equal(f.review.at(-1).phase,'review')
+  assert.match(f.review.at(-1).detail,/名称不一致/)
+  assert.equal(f.saved.length,0)
 })

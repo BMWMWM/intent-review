@@ -179,7 +179,7 @@ async function initiate(checked,profile,config,reuse){
  if(owner?.checked!==checked)return false
  const valid=()=>!quitting&&tracker&&watch?.identity===tree&&!watch.paused&&plan===owner&&mine===epoch
  const mode=automaticProject({checked,store,source:profile.source,allowRepair:profile.allowRepair,valid,
-  refresh:()=>tracker?.refresh(),run:(revision,operator)=>runChecks(tree,revision,true,operator),
+  refresh:()=>tracker?.refresh(),run:(revision,operator,roundId)=>runChecks(tree,revision,true,operator,roundId),
   checkConnection:async()=>{
    if(!valid())return false
    const current=await eligibility(tree,profile.source).catch(()=>null)
@@ -357,7 +357,7 @@ async function getService(){
   confirm:async options=>(await dialog.showMessageBox(win,options)).response===0})
  return service
 }
-async function runChecks(tree,revision,automatic,owner=null){
+async function runChecks(tree,revision,automatic,owner=null,roundId=null){
    if(plan?.mode?owner!==plan.mode:(review?.active()&&owner!==review)||(owner&&owner!==review))return {ok:false,error:'本轮由协作验收统一调度。'}
    const saved=plan,mine=epoch
    if(!saved||!tracker||!watch||watch.identity!==tree||execution||runnerBusy||watch.paused||
@@ -369,11 +369,14 @@ async function runChecks(tree,revision,automatic,owner=null){
     const current=await tracker.refresh()
     if(mine!==epoch||saved!==plan||controller.signal.aborted)return {cancel:true}
     if(!current?.complete||current.snapshot!==revision)return {ok:false,error:'运行前项目已变化，等待稳定后再试。'}
-    if(automatic){
+    // Count a project review and its one permitted repair as a single
+    // admission. Baseline rebuilds and unrelated triggers are still limited.
+    if(automatic&&(!roundId||saved.activeRound!==roundId)){
       const now=Date.now()
       saved.triggers=saved.triggers.filter(t=>now-t<60000)
       if((!saved.smart&&saved.lastAuto===revision)||saved.triggers.length>=4)return {ok:false,error:'短时间内已多次尝试，停止重复运行。请手动复验。'}
       saved.triggers.push(now)
+      saved.activeRound=roundId
     }
     saved.lastAuto=revision
     const execute=saved.checked.kind?(await importFile('desktop/framework.mjs')).runFramework:run

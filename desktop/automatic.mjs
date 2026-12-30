@@ -4,7 +4,7 @@ import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
 export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
- const seen=new Set(),ignored=new Set(),turns=new Set()
+ const sessions=new Set(),seen=new Set(),ignored=new Set(),turns=new Set()
  const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
  const clearTurns=()=>{for(const key of turns)limit(ignored,key);turns.clear()}
  const alive=()=>!closed&&valid()
@@ -42,11 +42,11 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   latest=receipt
   let round
   round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,
-   valid:()=>alive()&&id===serial,refresh,
-   run:async snapshot=>{
+   valid:()=>alive()&&id===serial,refresh,started:session=>sessions.has(session),
+   run:async (snapshot,roundId)=>{
     if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')
     if(!alive()||id!==serial)return null
-    return run(snapshot,controller)
+    return run(snapshot,controller,roundId)
    },
    notify:data=>{
     if(!alive()||id!==serial||round!==current)return
@@ -94,10 +94,16 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   if(event.type==='stop'&&ignored.has(turn))return null
   if(event.type==='prompt'&&event.taskId&&ignored.has(turn)&&!turns.has(turn))return null
   if(event.type==='prompt'&&!turns.has(turn))limit(ignored,turn)
-  if(reloading&&!['building','measured'].includes(last?.phase))await reloading
+  if(reloading&&!['building','measured'].includes(last?.phase)){
+   // A stale prompt must not take the next task after the hook gave up.
+   let timer
+   try{await Promise.race([reloading,new Promise(resolve=>{timer=setTimeout(resolve,5500)})])}
+   finally{clearTimeout(timer)}
+  }
   if(!alive()||!ready||!current)return null
   if(event.type==='session'&&source==='codex'){
-   if(!await checkConnection()||!alive())return null
+   if(!await checkConnection()||!alive()||!ready)return null
+   limit(sessions,event.sessionId)
    return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:autoGuidance(allowRepair)}}
   }
   if(event.type==='stop'&&ignored.has(turn))return null
