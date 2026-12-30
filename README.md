@@ -5,7 +5,7 @@
 - **改稿校对助手**　对照原稿、改稿和修改要求，发现数字、条件、责任人和承诺的变化。可以只恢复改错的一处。
 - **编程验收助手**　把开发要求与实际测试结果对应起来，找出失败、漏测或改代码后需要重跑的项目。
 
-## 编程验收助手 v0.3.0
+## 编程验收助手 v0.3.1
 
 首次确认要求、用例和可信脚本后，继续在原来的工具里改代码。助手会等文件变化稳定后自动复验，列出失败和缺少依据的要求。默认只读，也可以一直自己运行测试。
 
@@ -13,9 +13,11 @@
 2. **核对要求和用例。** 助手折叠重复内容和操作说明。确认清单后点 **批量关联**，选项目里已有的 JUnit XML 报告，一次核对多条要求。名称相近的用例需要自己选择。
 3. **选运行方式。** 点 **登记并设置自动复验**，选已检查的 Node.js 脚本，核对项目、脚本和报告路径后点 **允许自动运行**。确认后立即跑一次。想自己运行就点 **登记等候报告**，下次改完点 **一键登记复验** 再重跑。
 
+**桌面版只收到状态时**　跨会话转交可能没有用户原文。清单为空时直接在 **补充原指令** 粘贴一次。修复后即使没有新指令，也能依靠文件变化自动复验。
+
 **从旧版升级**　先复制要保留的记录，完全退出旧版，在原位置替换编程验收助手。重新选择原项目，在 **接入工具** 检查 Codex。看到“需要更新”时点 **更新配置 → 确认接入**，回到 Codex 重新审核变更的结束通知，再开新对话。手工添加的通知请按[接入说明](tracker/README.md)自行核对。改稿校对助手无需更换。
 
-[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/intent-code-macos-arm64.zip)
+[查看接入截图、停用方式和故障排查](docs/code-guide.md#connect) · [下载编程验收助手 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/intent-code-macos-arm64.zip)
 
 ## 下载安装
 
@@ -24,9 +26,9 @@
 | 应用 | Mac · Apple 芯片 | Windows · x64 | 图文说明 |
 | --- | --- | --- | --- |
 | 改稿校对助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.1.0/intent-text-windows-x64.zip) | [如何核对和恢复文稿](docs/text-guide.md) |
-| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
+| 编程验收助手 | [下载 Mac 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/intent-code-macos-arm64.zip) | [下载 Windows 版](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/intent-code-windows-x64.zip) | [如何从失败走到通过](docs/code-guide.md) |
 
-[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/order-example.zip) · [全部下载与版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.3.0) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/SHA256SUMS.txt)
+[下载订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/order-example.zip) · [全部下载与版本说明](https://github.com/BMWMWM/intent-review/releases/tag/v0.3.1) · [SHA-256 校验值](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/SHA256SUMS.txt)
 
 1. **Mac** 使用 Apple 芯片和 macOS 13 或以上版本。双击 ZIP 解压，打开同名应用。需要接入编程客户端时，先把应用移到固定位置，避免以后配置路径失效。
 2. **Windows** 右键选择“全部解压”。打开解压后的文件夹，运行同名 `.exe`，保留旁边的文件和目录。
@@ -47,7 +49,7 @@
 
 ## 试一次编程验收
 
-**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
+**只看报告，无需编程环境。** 解压[订单练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/order-example.zip)，把 `结果.xml` 拖进编程验收助手。应该看到 3 条用例中有 1 条失败。练习故意留下一个问题，列表只有市场部的 3 条订单，导出却带出了全部 5 条。
 
 **想验证修复是否有效？** 按[订单练习教程](docs/code-guide.md)在副本里登记三条要求，批量关联同名用例，授权运行 `运行.mjs`。看到两项通过、一项失败后，把 `订单.mjs` 中的 `const selected = orders` 改成 `const selected = filter(dept)`。保存后等自动复验，预期三项都通过。用桌面助手运行这份练习无需另装 Node.js。
 

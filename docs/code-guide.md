@@ -6,7 +6,7 @@
 
 ## 1. 打开应用，先看一份现成的报告
 
-在 [v0.3.0 下载页](https://github.com/BMWMWM/intent-review/releases/tag/v0.3.0)选择对应系统的**编程验收助手**，再下载[订单导出练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.0/order-example.zip)。如果下载的是项目源码，按[项目首页的运行说明](../README.md)启动应用，练习文件就在 [examples/订单导出](../examples/订单导出/)。
+在 [v0.3.1 下载页](https://github.com/BMWMWM/intent-review/releases/tag/v0.3.1)选择对应系统的**编程验收助手**，再下载[订单导出练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.3.1/order-example.zip)。如果下载的是项目源码，按[项目首页的运行说明](../README.md)启动应用，练习文件就在 [examples/订单导出](../examples/订单导出/)。
 
 - **Mac** 适用 Apple 芯片和 macOS 13 及以上版本。解压后把 `编程验收助手.app` 放到固定位置再打开，例如“应用程序”文件夹。
 - **Windows** 适用 x64。完整解压后在解压目录内打开 `编程验收助手.exe`，保留旁边的文件和子目录。
@@ -138,6 +138,8 @@ const selected = filter(dept)
 > 请把“导出保留部门筛选”记为需求。只回复“收到”，不要改动文件。
 
 ![验证接入窗口提供授权提示、可复制的指令和接收状态](images/connect-check.png)
+
+**桌面版只有状态时。** Codex 跨会话转交可能只发送结束通知。空清单会显示 **补充原指令**，粘贴原要求，点 **整理要求** 即可继续。已有关联时不必重复粘贴相同要求。助手会忽略客户端明确标注为系统生成的下一条消息建议，不会用模型回复替代要求。
 
 **以助手收到的内容为准。** “已检测到”仅说明找到了程序。“项目通知已配置”后，看到“等待首条指令”或“仅收到状态”，说明还没收到要求原文。看到“已收到指令”后，点 **查看开发记录**，核对来源、时间和刚发的文字。客户端的回复和结束通知都不能证明测试通过。
 
