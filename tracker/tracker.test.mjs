@@ -461,3 +461,17 @@ test('执行生成的 Codex 通知命令只记录本轮，结束始终返回空�
   await hook('Stop',{last_assistant_message:'已撤权'})
   assert.equal(tracker.state.events.length,2)
 })
+
+test('打开 Codex 工作区的项目推荐任务不会污染本轮要求，只过滤当前目录的专用开头',()=>{
+  const root=path.resolve('订单导出')
+  const header='# Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this local project: '
+  const hook=(prompt,source='codex')=>fromHook({root},source,{
+    cwd:root,session_id:'s',turn_id:'t',hook_event_name:'UserPromptSubmit',prompt
+  })
+  assert.equal(hook(header+root+'\n\n其他内容'),undefined)
+  assert.equal(hook((header+root).replaceAll('\n','\r\n')),undefined)
+  for(const raw of ['说明下面内容\n'+header+root,header+root+'x','# Overview\n展示全部用户']){
+    assert.equal(hook(raw)?.type,'prompt')
+  }
+  assert.equal(hook(header+root,'claude')?.type,'prompt')
+})

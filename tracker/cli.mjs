@@ -51,10 +51,16 @@ export function fromHook(project, source, data) {
   const event = {source, sessionId:data.session_id,taskId:source === 'codex' ? data.turn_id : data.prompt_id || data.turn_id || ''}
   if (data.hook_event_name === 'UserPromptSubmit') {
     if (data.source && source === 'qwen') return
-    // Only a standalone Codex header marks a generated suggestion. A user
-    // quoting or discussing that sentence still submits a normal prompt.
-    if (source === 'codex' && typeof data.prompt === 'string' &&
-        data.prompt.trimStart().split(/\r?\n/,1)[0].trimEnd() === suggestionHeader) return
+    if (source === 'codex' && typeof data.prompt === 'string') {
+      const start = data.prompt.trimStart().split(/\r?\n/,5)
+      if (start[0].trimEnd() === suggestionHeader) return
+      // Opening a workspace may submit a background suggestions task.
+      // Match its heading AND exact project, not user mentions of suggestions.
+      const preview = start.slice(1).find(line=>line.trim())?.trim()
+      const prefix = 'Generate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this local project: '
+      if (start[0].trimEnd()==='# Overview' && preview?.startsWith(prefix) &&
+          inProject(preview.slice(prefix.length))) return
+    }
     const text = mask(source === 'qwen' ? data.submitted_prompt : data.prompt)
     if (text) return {...event, type:'prompt',text}
     return {...event,type:'error',text:'未收到可确认的本轮提交原文，请手动提供。'}

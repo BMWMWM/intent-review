@@ -150,3 +150,10 @@ test('短句和未明确口径的要求仍给人工步骤，所有字段可读�
     }
   }
 })
+
+test('分阶段的操作安排不新增要求，产品收到消息后的行为必须保留',()=>{
+  const text='收到后续修复指令时只修复订单.mjs，不要运行测试。'
+  assert.deepEqual(draftFromPrompt(text),empty)
+  const behavior='收到确认消息后显示已签收'
+  assert.deepEqual(draftFromPrompt(behavior).accepted,[behavior])
+})
