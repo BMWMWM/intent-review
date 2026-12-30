@@ -2,7 +2,7 @@
 // may resolve dependencies. Private homes keep personal settings out of scope.
 import {execFile,spawn} from 'node:child_process'
 import {constants} from 'node:fs'
-import {link,lstat,mkdtemp,open,readdir,realpath,rename,rm,stat,writeFile} from 'node:fs/promises'
+import {link,lstat,mkdir,mkdtemp,open,readdir,realpath,rename,rm,stat,writeFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
@@ -23,6 +23,12 @@ const entryNames={
   gradle:['build.gradle','build.gradle.kts','settings.gradle','settings.gradle.kts'],
   pytest:['pytest.ini','pytest.toml','pyproject.toml','tox.ini','setup.cfg','conftest.py']
 }
+// Incremental JVM builds can still run an old class after its source file
+// moves. Remember only source paths observed during this grant. Never run a
+// cleanup task, remove class files or infer coverage from binary contents.
+const jvmTestSource=name=>/\.(?:java|kts?|groovy|scala)$/i.test(name)&&(
+  /(?:^|\/)(?:tests?|__tests__|testFixtures|specs?|(?:integration|unit|functional|acceptance)[_-]?tests?)\//i.test(name)||
+  /(?:^|\/)(?:Test[A-Z][^/]*|[^/]+(?:Test|Tests|TestCase|IT|Spec))\.[^.]+$/.test(name))
 class FrameworkError extends Error {}
 function fail(message,code='FRAMEWORK_ERROR') {throw Object.assign(new FrameworkError(message),{code})}
 const changed=()=>fail('工程、构建配置或测试环境已变化，请重新授权。')
@@ -61,11 +67,12 @@ async function distribution(root,kind,file) {
   for(const home of [base,path.join(base,'libexec')]){
     const lib=path.join(home,'lib')
     const jars=await readdir(lib).catch(()=>[])
-    const main=maven?(await readdir(path.join(home,'boot')).catch(()=>[])).find(n=>/^plexus-classworlds-[\d.]+\.jar$/.test(n)):
+    const main=maven?(await readdir(path.join(home,'boot')).catch(()=>[])).find(n=>/^plexus-classworlds(?:-[\dx.]+)?\.jar$/.test(n)):
       jars.find(n=>/^gradle-gradle-cli-main-[\d.]+\.jar$/.test(n))||jars.find(n=>/^gradle-launcher-[\d.]+\.jar$/.test(n))
     if(!main)continue
     const version=(maven?jars.find(n=>/^maven-core-[\d.]+\.jar$/.test(n)):main)?.match(/([\d.]+)\.jar$/)?.[1]
     const jar=path.join(home,maven?'boot':'lib',main)
+    if(jar.includes(path.delimiter))changed()
     const deps=[jar,...(maven?[path.join(home,'bin','m2.conf')]:[])]
     const stamps=await Promise.all([identity(root,file,true),...deps.map(dep=>identity(root,dep))])
     return {file,jar,home,deps,stamps,label:(maven?'Maven':'Gradle')+(version?' '+version:'')}
@@ -150,11 +157,21 @@ async function previous(project,plan,guard) {
   if(at<0||report.xml.slice(at)!==marker(plan,report.xml.slice(0,at)))conflict()
   return report.hash+':'+report.mtimeMs
 }
+async function mavenTarget(project,create) {
+  const dir=path.join(project.root,'target')
+  let s=await info(dir)
+  if(!s&&create){
+    if((await projectRoot(project.original)).worktree!==project.worktree)changed()
+    await mkdir(dir,{mode:0o700})
+    s=await lstat(dir)
+  }
+  if(s&&(!s.isDirectory()||s.dev!==project.stat.dev||await realpath(dir)!==dir||await info(path.join(dir,'.git'))))conflict()
+}
 async function publish(project,plan,prior,body,guard) {
   const data=body+marker(plan,body)
   if(Buffer.byteLength(data)>2*MiB)fail('汇总报告过大，请缩小测试范围。')
   const file=path.join(project.root,plan.reportPath)
-  const temp=path.join(project.root,'.intent-'+randomUUID()+'.tmp')
+  const temp=path.join(path.dirname(file),'.intent-'+randomUUID()+'.tmp')
   if(await previous(project,plan,guard)!==prior)conflict()
   guard()
   await writeFile(temp,data,{flag:'wx',mode:0o600})
@@ -176,17 +193,79 @@ export async function prepareFramework(root,kind,options={}) {
     const project=await projectRoot(root)
     const {state,guarded,hidden,entry}=await inspect(project,kind,()=>{})
     if(!entry||!state.complete)fail('未找到可核对的构建文件或测试入口，请选择对应工程根目录。')
-    const reportPath='验收助手-'+kind+'.xml'
+    const filename='验收助手-'+kind+'.xml'
+    const reportPath=kind==='maven'?'target/'+filename:filename
+    let warning=''
+    if(kind==='maven'){
+      await mavenTarget(project,false)
+      // Root XML can fail project license checks (e.g. Apache RAT). Only
+      // warn for our own old receipt. Never modify a file in the old location.
+      const legacy=await previous(project,{worktree:project.worktree,kind,reportPath:filename},()=>{}).catch(()=>null)
+      if(legacy)warning='检测到旧版助手在工程根目录留下的报告。若许可检查报错，请将其移出工程或归档。原文件会保留。'
+    }
     await previous(project,{worktree:project.worktree,kind,reportPath},()=>{})
     const tool=await discover(project,kind,options.executable)
-    const plan=Object.freeze({root:project.root,worktree:project.worktree,kind,entry,hash:guarded[entry],
+    const plan=Object.freeze({root:project.root,worktree:project.worktree,kind,entry,hash:guarded[entry],warning,
       reportPath,runtimeLabel:tool.label,runtimePath:tool.file,guarded:Object.freeze(guarded)})
-    plans.set(plan,{project,tool,hidden})
+    const testSources=kind==='pytest'?null:new Set(Object.keys(state.files).filter(jvmTestSource))
+    plans.set(plan,{project,tool,hidden,testSources,revoked:false})
     return plan
   }catch(err){
     if(err instanceof FrameworkError)throw err
     fail('无法核对本机工程或测试工具，请检查路径和读取权限。')
   }
+}
+
+// This directory belongs to a single grant, not to the installation, user or
+// even the project. Create nothing during a native preview. Never adopt a
+// pre-existing directory, and do not delete a replacement on revocation.
+async function checkCache(cache) {
+  const {dir,dev,ino,birthtimeMs}=cache
+  const current=await lstat(dir)
+  if(!current.isDirectory()||current.dev!==dev||current.ino!==ino||
+    current.birthtimeMs!==birthtimeMs||await realpath(dir)!==dir)changed()
+}
+async function dependencies(context) {
+  if(!context.cache){
+    const dir=await realpath(await mkdtemp(path.join(tmpdir(),'intent-dependencies-')))
+    const {dev,ino,birthtimeMs}=await lstat(dir)
+    context.cache={dir,dev,ino,birthtimeMs}
+  }
+  await checkCache(context.cache)
+  return context.cache.dir
+}
+
+// Transfer just Gradle's module cache. init.d, gradle.properties, daemon
+// state, project caches and compiled build scripts die with each new home.
+async function moveModules(context,home,save) {
+  await checkCache(context.cache)
+  const parent=path.join(home,'gradle','caches')
+  if(!save)await mkdir(parent,{recursive:true,mode:0o700})
+  const saved=path.join(context.cache.dir,'modules-2')
+  const working=path.join(parent,'modules-2')
+  const [from,to]=save?[working,saved]:[saved,working]
+  const s=await info(from)
+  if(!s)return
+  if(!s.isDirectory()||await realpath(from)!==from||await info(to))changed()
+  await rename(from,to)
+}
+
+export function revokeFramework(plan) {
+  const context=plans.get(plan)
+  if(!context)return Promise.resolve()
+  if(!context.closing){
+    context.revoked=true
+    context.control?.abort()
+    context.closing=(async()=>{
+      // Wait for the process tree and the per-run home to finish first.
+      await context.operation?.catch(()=>{})
+      if(context.cache&&await info(context.cache.dir)){
+        await checkCache(context.cache)
+        await rm(context.cache.dir,{recursive:true,force:true,maxRetries:3})
+      }
+    })().finally(()=>plans.delete(plan))
+  }
+  return context.closing
 }
 
 // Import the installed pytest before exposing project modules. Keep normal
@@ -222,6 +301,7 @@ async function command(plan,context,home,reportPath) {
   if(/["\r\n]/.test(home))changed()
   env.JAVA_TOOL_OPTIONS='"-Duser.home='+home+'" "-Djava.io.tmpdir='+home+'" -Dfile.encoding=UTF-8'
   const launch=['-cp',tool.jar]
+  const repository=await dependencies(context)
   if(kind==='maven'){
     env.MAVEN_USER_HOME=path.join(home,'.m2')
     const settings=path.join(home,'settings.xml')
@@ -229,11 +309,15 @@ async function command(plan,context,home,reportPath) {
     return {file:java,env,args:[...launch,'-Dmaven.home='+tool.home,'-Dclassworlds.conf='+path.join(tool.home,'bin','m2.conf'),
       '-Dmaven.multiModuleProjectDirectory='+root,'org.codehaus.plexus.classworlds.launcher.Launcher',
       '--batch-mode','--no-transfer-progress','--settings',settings,'--global-settings',settings,
-      '-Dmaven.repo.local='+path.join(home,'repository'),'--file',path.join(root,'pom.xml'),'test']}
+      '-Dmaven.repo.local='+repository,'-Daether.connector.connectTimeout=10000','-Daether.connector.requestTimeout=25000',
+      '-Daether.connector.basic.threads=12','-Daether.connector.http.maxConnectionsPerRoute=12',
+      '-Daether.dependencyCollector.bf.threads=8','-Daether.connector.http.retryHandler.count=1',
+      '--file',path.join(root,'pom.xml'),'test']}
   }
+  await moveModules(context,home,false)
   env.GRADLE_USER_HOME=path.join(home,'gradle')
   return {file:java,env,args:[...launch,'-Dorg.gradle.appname=gradle','-Dorg.gradle.internal.instrumentation.agent=false',
-    'org.gradle.launcher.GradleMain','--no-daemon','--console=plain','--no-build-cache','--rerun-tasks',
+    'org.gradle.launcher.GradleMain','--no-daemon','--console=plain','--no-build-cache','--no-watch-fs','--rerun-tasks',
     '--project-cache-dir',path.join(home,'cache'),'--project-dir',root,'--max-workers=2',
     '-Dorg.gradle.java.installations.auto-download=false','-Dorg.gradle.jvmargs=','test']}
 }
@@ -258,7 +342,7 @@ function execute({file,env,args},cwd,signal) {
   })
 }
 
-async function validate(plan,{project,tool,hidden},guard) {
+async function validate(plan,{project,tool,hidden,testSources},guard) {
   guard()
   const current=await projectRoot(project.original)
   if(current.worktree!==plan.worktree||tool.java&&!await runtimeUnchanged(tool.java))changed()
@@ -266,35 +350,59 @@ async function validate(plan,{project,tool,hidden},guard) {
   if(!isDeepStrictEqual(tool.stamps,stamps))changed()
   const next=await inspect(project,plan.kind,guard)
   if(next.entry!==plan.entry||!isDeepStrictEqual(plan.guarded,next.guarded)||!isDeepStrictEqual(next.hidden,hidden))changed()
+  if(testSources&&next.state.complete){
+    for(const file of testSources){
+      if(!Object.hasOwn(next.state.files,file)){
+        fail('检测到测试源码被移除或改名，旧编译结果可能仍会运行。请检查工程并在开发工具中重新构建后再授权。')
+      }
+    }
+    for(const file of Object.keys(next.state.files))if(jvmTestSource(file))testSources.add(file)
+  }
   return next.state
 }
 
 export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
   const context=plans.get(plan)
-  if(!context)changed()
+  if(!context||context.revoked)changed()
+  if(active.has(plan.worktree))fail('该项目已有测试正在运行。')
+  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>600000)fail('测试超时时间无效。')
+  active.add(plan.worktree)
+  try{
+    context.operation=runOnce(plan,context,signal,timeoutMs)
+    return await context.operation
+  }catch(err){
+    await revokeFramework(plan)
+    throw err
+  }finally{
+    active.delete(plan.worktree)
+    context.operation=null
+  }
+}
+
+async function runOnce(plan,context,signal,timeoutMs) {
   const {root,kind,worktree}=plan
   const {project}=context
-  if(active.has(worktree))fail('该项目已有测试正在运行。')
-  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>600000)fail('测试超时时间无效。')
   const control=new AbortController()
+  context.control=control
   const abort=()=>control.abort()
   const guard=()=>{
-    if(signal?.aborted)fail('已取消本次测试。')
+    if(signal?.aborted||context.revoked)fail('已取消本次测试。')
     if(control.signal.aborted)fail('测试超时，已停止本次运行。')
   }
   const reportPath=kind==='pytest'?'验收助手-临时-'+randomUUID()+'.xml':undefined
   const options={reportPath,signal:control.signal}
   let home,raw
-  active.add(worktree)
   const timer=setTimeout(abort,timeoutMs)
   signal?.addEventListener('abort',abort,{once:true})
   try{
     guard()
-    home=await mkdtemp(path.join(tmpdir(),'intent-framework-'))
-    const launch=await command(plan,context,home,reportPath)
     const first=await validate(plan,context,guard)
     if(!first.complete)fail('运行前无法完整核对受测版本。')
+    if(kind==='maven')await mavenTarget(project,true)
     const prior=await previous(project,plan,guard)
+    guard()
+    home=await realpath(await mkdtemp(path.join(tmpdir(),'intent-framework-')))
+    const launch=await command(plan,context,home,reportPath)
     const before=await snapshotReports(root,kind,options)
     guard()
     if(reportPath)raw=path.join(root,reportPath)
@@ -302,6 +410,8 @@ export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
     const exitCode=await execute(launch,root,control.signal)
     const endedAtMs=Date.now()
     guard()
+    if(kind==='gradle')await moveModules(context,home,true)
+    if(context.cache)await checkCache(context.cache)
     const collected=await collectReports(root,kind,started,{...options,before,exitCode,endedAtMs})
     const after=await validate(plan,context,guard)
     guard()
@@ -314,7 +424,6 @@ export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
     return {ok:!error,error,exitCode,report,worktree,confirmedVersion,complete:confirmedVersion,
       snapshot:first.snapshot,files:first.files,startedAt:new Date(started).toISOString(),at:new Date(endedAtMs).toISOString()}
   }catch(err){
-    plans.delete(plan)
     guard()
     if(err instanceof FrameworkError)throw err
     fail('无法安全核对工程或本次测试报告，请检查文件和权限后重新授权。')
@@ -324,7 +433,7 @@ export async function runFramework(plan,{signal,timeoutMs=120000}={}) {
     try{
       if(raw&&(await projectRoot(project.original)).worktree===worktree)await rm(raw,{force:true})
     }finally{
-      active.delete(worktree)
+      context.control=null
       if(home)await rm(home,{recursive:true,force:true,maxRetries:3})
     }
   }

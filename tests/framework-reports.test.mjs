@@ -205,3 +205,15 @@ test('单文件及合计体积、用例总数均受限制',async t=>{
   await put('另一个/'+maven,good('另一个')+' '.repeat(1024*1024))
   await assert.rejects(finish(),/限制/)
 })
+
+test('只在标准 Java 工程输出中识别词法测试报告，敏感名称和无关路径仍拒绝',async t=>{
+ const f=await fixture(t)
+ const end=await f.begin()
+ await f.put('target/surefire-reports/TEST-org.example.TokenMatchersTest.xml',good('词法分隔'))
+ assert.deepEqual((await end()).names,['词法分隔'])
+ const {projectRoot,relativeName}=await import('../tracker/project.mjs')
+ const p=await projectRoot(f.root)
+ for(const path of ['token.xml','TEST-org.example.TokenMatchersTest.xml','src/main/java/AccessToken.java','target/surefire-reports/TEST-org.secret.TokenTest.xml','password/target/surefire-reports/TEST-TokenTest.xml','token/Token.java']){
+  assert.throws(()=>relativeName(p,path))
+ }
+})

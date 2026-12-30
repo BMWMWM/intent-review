@@ -13,7 +13,22 @@ const deny = () => { throw new Error('文件不在授权范围，或路径包含
 const same = (a, b) => a.ino === b.ino && a.dev === b.dev
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs, stat.mode].join(':')
 const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-const sensitive = p => p.split('/').some(s => s.startsWith('.') || secret.test(s))
+// Lexical Java types and their conventional JUnit outputs are not
+// credential files. Do not exempt other directories, auth packages, access
+// tokens or any other sensitive component of the same path.
+function sensitive(p) {
+  const parts=p.split('/')
+  const lexical=/^Token(?:s|izer|izers|Stream|Reader|Writer|Matcher|Matchers|Parser|Type|Manager)?(?:Test|Tests)?$/
+  const file=parts.at(-1)
+  const java=/(?:^|\/)src\/(?:main|test)\/java\/(?:[\w$]+\/)*[\w$]+\.java$/.test(p)
+  const report=/(?:^|\/)(?:target\/surefire-reports|build\/test-results\/test)\/TEST-(?:[\w$]+\.)*[\w$]+\.xml$/.test(p)
+  if(java&&lexical.test(file.slice(0,-5)))parts.pop()
+  else if(report){
+    const type=file.slice(5,-4).split('.')
+    if(lexical.test(type.at(-1))){parts.pop();parts.push(...type.slice(0,-1))}
+  }
+  return parts.some(s=>s.startsWith('.')||secret.test(s))
+}
 const unsupported = s => /[\\\u0000-\u001f\u007f]/.test(s)
 const comparable = p => process.platform === 'win32' ? p.toLowerCase() : p
 
@@ -192,7 +207,7 @@ export async function scan(project, cache, previous, guard, warn) {
       guard()
       if (cutoff || ++visited > 12000 || budget.left < 0) { cutoff = true; complete = false; break }
       const name = entry.name
-      if (name.startsWith('.') || name.includes(':') || unsupported(name) || secret.test(name)) continue
+      if (name.startsWith('.') || name.includes(':') || unsupported(name) || sensitive(prefix+name)) continue
       if (entry.isSymbolicLink()) { skipped = true; continue }
       const file = prefix + name
       try {
