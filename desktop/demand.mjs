@@ -40,7 +40,7 @@ export function adjacentSample(text){
 }
 export async function inspectDemand(request,project,base,state,added){
  if(!request)return null
- const methods=await executedMethods(project,base,state,added)
+ const methods=await executedMethods(project,base,state,added,{fields:true})
  const business=await semanticReview(request.text,methods,project,state)
  if(business){
   // Preserve explicit examples in a mixed request. General descriptions do

@@ -74,3 +74,33 @@ test('逾期数量和实际分馆必须能对应，混合两条方法不能证�
  assert.equal(checkDecisions([r],[{...m,body:m.body.replace('Map.of(branch','Map.of(another')}])[0].state,'missing')
  assert.equal(checkDecisions([r],[method('Researcher',2,reject)])[0].state,'missing')
 })
+
+test('同类只读对象记录分馆身份，不能把不同馆或多个馆的逾期数量相加',()=>{
+ const fields=`LibraryBranchId home = new LibraryBranchId(UUID.randomUUID());
+ LibraryBranchId away = new LibraryBranchId(UUID.randomUUID());
+ AvailableBook copy = new AvailableBook(id, BookType.Restricted, home, Version.zero());`
+ const inBranch=(map)=>({name:'same',fields,body:`void check(){
+ var p=new PatronFactory().create(PatronType.Researcher,id,Set.of(),Map.of(${map}));
+ assertTrue(p.placeOnHold(copy,HoldDuration.openEnded()).isLeft());
+ }`})
+ const rule=buildRules(debt).find(r=>r.role==='researcher'&&r.scope==='same'&&r.count===2)
+ const compare=map=>checkDecisions([rule],[inBranch(map)])[0].state
+ assert.equal(compare('away,Set.of(one),home,Set.of(two,three)'),'evidence')
+ assert.equal(compare('home,Set.of(one),away,Set.of(two)'),'missing')
+ assert.equal(compare('away,Set.of(one,two)'),'missing')
+ const other={...rule,scope:'other',expected:'allow'}
+ const m=inBranch('away,Set.of(one,two)')
+ m.body=m.body.replace('isLeft','isRight')
+ assert.equal(checkDecisions([other],[m])[0].state,'evidence')
+ assert.equal(checkDecisions([other],[{...m,fields:fields.replace('away = new LibraryBranchId(UUID.randomUUID())','away = home')}])[0].state,'missing')
+})
+test('独立否决条件不能冒充权限判断方向相反',()=>{
+ const r={kind:'access',role:'researcher',action:'reserve',subject:'restricted',duration:'open',expected:'allow'}
+ const body=`void check(){
+ var p=new PatronFactory().create(PatronType.Researcher,id,Set.of(),Map.of(home,Set.of(a,b)));
+ var book=new AvailableBook(bookId,BookType.Restricted,home,Version.zero());
+ assertTrue(p.placeOnHold(book,HoldDuration.openEnded()).isLeft());
+ }`
+ assert.equal(checkDecisions([r],[{name:'veto',body}])[0].state,'missing')
+ assert.equal(checkDecisions([r],[{name:'wrong',body:body.replace('Map.of(home,Set.of(a,b))','Map.of()')}])[0].state,'conflict')
+})

@@ -44,21 +44,86 @@ function skeleton(src,python){
 
 const testMethod=/^@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\s+(?:(?:public|protected|final)\s+){0,3}void\s+([A-Za-z_]\w*)\s*\(\s*\)\s*(?:throws\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?$/
 
-function java(file,src,code,accept){
+// Restrict optional fixture context to simple declaration syntax.
+// Work from the same comment/literal-masked text as method discovery. No
+// method invocation is evaluated and no additional source is opened.
+const fieldDecl=/^private\s+final\s+([A-Z]\w{0,80}|int|long|boolean)\s+([a-zA-Z_]\w{0,80})\s*=\s*([^;]+)$/
+const factory=/^(?:UUID\.randomUUID|[A-Z]\w*\.(?:of|zero|empty|emptyMap|emptySet|emptyList|openEnded|closeEnded|closedEnded))$/
+function fixtureValue(expr,known){
+ const tokens=expr.match(/[A-Za-z_]\w*|\d+[lL]?|\S/g)||[]
+ if(!tokens.length||tokens.length>128)return false
+ let i=0
+ function value(depth){
+  if(depth>8||i>=tokens.length)return false
+  const name=tokens[i++]
+  if(known.has(name)||/^(?:true|false|\d{1,6}[lL]?)$/.test(name))return true
+  if(name==='new'){
+   if(!/^[A-Z]\w*$/.test(tokens[i++]||''))return false
+  }else{
+   if(!/^[A-Z]\w*$/.test(name)||tokens[i++]!=='.')return false
+   const member=tokens[i++]
+   if(!member)return false
+   if(/^[A-Z]\w*$/.test(member))return true
+   if(!factory.test(name+'.'+member))return false
+  }
+  if(tokens[i++]!=='(')return false
+  if(tokens[i]!==')'){
+   if(!value(depth+1))return false
+   while(tokens[i]===','){i++;if(!value(depth+1))return false}
+  }
+  return tokens[i++]===')'
+ }
+ return value(0)&&i===tokens.length
+}
+
+function fixtureFields(code,fields){
+ if(!fields.length||fields.length>16||fields.join('').length>8192)return ''
+ const known=new Set(),out=[]
+ for(const field of fields){
+  const match=fieldDecl.exec(field)
+  if(!match)continue
+  const [,type,name,expr]=match
+  if(known.has(name))return ''
+  if(!fixtureValue(expr,known))continue
+  // final protects the reference only. Decline fixture assignments after
+  // initialization, mutations via setters, or shadowed field declarations.
+  const uses=code.match(new RegExp('\\b'+name+'\\s*=(?!=)','g'))||[]
+  const mutation=new RegExp('\\b'+name+'\\s*\\.\\s*(?:set\\w*|reset|add(?:All)?|put(?:All)?|replace(?:All)?|remove(?:All)?|clear|update|mutate)\\s*\\(')
+  const reassigned=new RegExp('\\b'+name+'\\s*(?:[-+*/%&|^]=|\\+\\+|--)')
+  if(uses.length!==1||mutation.test(code)||reassigned.test(code))return ''
+  known.add(name)
+  out.push(type+' '+name+' = '+expr.replace(/\s+/g,' ')+';')
+ }
+ return out.join('\n')
+}
+
+function java(file,src,code,accept,withFields){
  const type=file.split('/').at(-1).slice(0,-5)
  const pkg=code.match(/^\s*package\s+([\w.]+)\s*;/)?.[1]
  if(!pkg&&/\bpackage\b/.test(code))return
  const group=pkg?pkg+'.'+type:type
  if(!('/'+file).endsWith('/'+group.replaceAll('.','/')+'.java'))return
  let depth=0,pos=0,inClass=false,pending
- const found=[]
+ const found=[],fields=[]
+ let matched=0,safe=true
  for(const {0:s,index:i} of code.matchAll(/[{};]/g)){
   if(s===';'){
+   if(withFields&&depth===1&&inClass){
+    const field=code.slice(pos,i).trim()
+    if(/^private\s+final\s+/.test(field)){
+     if(field.length>1024||fields.length>=16)safe=false
+     else fields.push(field)
+    }
+   }
    if(depth<2)pos=i+1
   }else if(s==='{'){
    if(depth===0){
     const header=code.slice(pos,i).trim()
     inClass=header.match(/^(?:(?:public|final)\s+){0,2}class\s+([\w$]+)(?:\s+extends\s+[\w.]+)?$/)?.[1]===type
+    if(inClass){
+     matched++
+     if(/\bextends\b/.test(header))safe=false
+    }
     pos=i+1
    }else if(depth===1&&inClass){
     const header=code.slice(pos,i)
@@ -75,7 +140,9 @@ function java(file,src,code,accept){
    if(depth<2)pos=i+1
   }
  }
- if(depth===0)for(const m of found)accept(m.name,m.start,m.end,expected=>expected===group)
+ if(depth!==0)return
+ const declarations=withFields&&matched===1&&safe?fixtureFields(code,fields):''
+ for(const m of found)accept(m.name,m.start,m.end,expected=>expected===group,declarations)
 }
 
 function python(file,src,code,accept){
@@ -123,7 +190,7 @@ function appended(file,src,baseline){
  return src.startsWith(head+'\n')?head.length:-1
 }
 
-export async function executedMethods(project,baseline,state,added){
+export async function executedMethods(project,baseline,state,added,options={}){
  if(!project?.worktree||!Array.isArray(added)||!added.length||added.length>40||!state?.files||!baseline?.files)return []
  if([baseline,state].some(s=>s.worktree&&s.worktree!==project.worktree))return []
  const rows=new Map()
@@ -152,12 +219,13 @@ export async function executedMethods(project,baseline,state,added){
   const py=file.endsWith('.py'),code=skeleton(src,py)
   if(!code)continue
   const parse=py?python:java
-  parse(file,src,code,(name,start,end,matches)=>{
+  const withFields=!py&&options?.fields===true
+  parse(file,src,code,(name,start,end,matches,fields)=>{
    const expected=rows.get(name)
    if(!expected||!matches(expected))return
    const unique=!found.has(name)&&start>=offset&&end-start<=24*1024
-   found.set(name,unique?src.slice(start,end).trimEnd():null)
-  })
+   found.set(name,unique?{name,body:src.slice(start,end).trimEnd(),...(withFields?{fields}:{})}:null)
+  },withFields)
  }
- return [...rows.keys()].filter(name=>found.get(name)).map(name=>({name,body:found.get(name)}))
+ return [...rows.keys()].map(name=>found.get(name)).filter(Boolean)
 }

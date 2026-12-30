@@ -51,7 +51,7 @@ export function reviewGuards(rules,files){
  return [...new Map(facts.map(v=>[v.file+':'+v.line+v.detail,v])).values()].slice(0,6)
 }
 
-export async function sourceRisks(rules,project,state){
+export async function sourceRisks(rules,project,state,defaults,text){
  const texts=[]
  let remain=2*1024*1024
  const files=Object.keys(state.files).filter(f=>/(?:^|\/)src\/main\/java\/.+\.java$/.test(f))
@@ -64,5 +64,12 @@ export async function sourceRisks(rules,project,state){
    remain-=buf.length
   }catch{ /* unknown files contribute no evidence */ }
  }
- return reviewGuards(rules,texts)
+ if(defaults){
+  const calls=texts.map(([,src])=>codeOnly(src)).flatMap(src=>Array.from(src.matchAll(/\b(placeOnHold)\s*\(\s*(?:final\s+)?\w+\s+(\w+)\s*\)\s*\{\s*return\s+\1\s*\(\s*\2\s*,\s*\w+\.openEnded\(\)\s*\)\s*;\s*\}/g)))
+  if(calls.length===1)defaults.add(calls[0][1])
+ }
+ const guards=reviewGuards(rules,texts)
+ if(!text)return guards
+ const {nullableRisks}=await import('./nullable-flow.mjs')
+ return [...nullableRisks(text,texts),...guards].slice(0,8)
 }

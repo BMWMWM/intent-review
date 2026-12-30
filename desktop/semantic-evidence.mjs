@@ -58,7 +58,7 @@ function sizeOf(expr){
  const range=expr.match(/(?:Int|Long)Stream\.range(Closed)?\((\d{1,4}),(\d{1,4})\)/)
  if(range&&!/\.(?:filter|limit|skip|distinct|flatMap)\(/.test(expr))return Math.max(0,+range[3]-Number(range[2])+Number(!!range[1]))
 }
-function facts(expr,assertion){
+function facts(expr,assertion,distinct,defaults){
  const src=expr.replace(/\s+/g,'')
  const found=Object.keys(roles).filter(k=>roles[k].test(expr.replace(/\bnew\s+/g,'')))
  const a=Object.keys(operations).filter(k=>operations[k].test(expr))
@@ -66,7 +66,7 @@ function facts(expr,assertion){
  const subject=/\b(?:restricted|restrictedBook)\b/i.test(expr)?'restricted':/\b(?:circulating|ordinaryBook)\b/i.test(expr)?'ordinary':null
  const params=callArgs(src,/\b(?:placeOnHold|reserve)\(/)
  const duration=/\b(?:openEnded|indefinite|unlimited)\b/i.test(expr)?'open':
-   /\b(?:closeEnded|closedEnded|limited|fixedTerm)\b/i.test(expr)?'limited':null
+   /\b(?:closeEnded|closedEnded|limited|fixedTerm)\b/i.test(expr)?'limited':params?.length===1&&defaults.has('placeOnHold')&&/\.placeOnHold\(/.test(src)?'open':null
  const create=callArgs(src,/\b(?:create|createPatron|patron|newPatron)\(/)
  let quota,debt,scope
  const setup=src.match(/\b(?:withHolds|withReservations|holdCount|existingHolds|reservedCount|reservationCount|holds|reservations)\((\d{1,4})\)/i)
@@ -76,30 +76,41 @@ function facts(expr,assertion){
  if(create?.length===4&&/Patron(Type|Factory)/.test(src)){
   quota??=sizeOf(create[2])
   const map=callArgs(create[3],/\b(?:Map\.of|Collections\.singletonMap)\(/)
-  if(map?.length===2){
-   debt??=sizeOf(map[1])
+  if(map?.length&&map.length%2===0&&map.length<=16){
    const book=callArgs(params?.[0]||'',/(?:newAvailableBook|availableBook|book)\(/)
    const branch=book?.length===4?book[2]:null
-   if(branch&&/^\w+$/.test(branch)&&/^\w+$/.test(map[0])&&map[0]===branch)scope='same'
+   const keys=map.filter((_,i)=>i%2===0)
+   if(!branch||!/^\w+$/.test(branch)||new Set(keys).size!==keys.length)return
+   const here=keys.indexOf(branch)
+   if(here!==-1){
+    scope='same'
+    debt=sizeOf(map[here*2+1])
+   }else if(keys.length===1&&distinct.has(branch)&&distinct.has(keys[0])){
+    scope='other'
+    debt=sizeOf(map[1])
+   }else return
   }else if(map?.length===0)debt=0
  }
- if(!scope&&/\b(?:otherBranch|differentBranch|anotherBranch)\b/i.test(expr)&&/\b(?:branch|localBranch|currentBranch)\b/i.test(expr))scope='other'
- if(!scope&&/\b(?:sameBranch|currentBranch|localBranch)\b/i.test(expr))scope='same'
  const statuses=Object.keys(statusChecks).filter(k=>new RegExp('\\b(?:'+statusChecks[k]+')\\b','i').test(expr))
  return {role:found[0],action:a[0],subject,duration,quota,debt,scope,status:statuses.length===1?statuses[0]:null,...assertion}
 }
 // Expand single-assignment local values only within one straight-line method.
 // Ambiguous aliases, nested control flow and excessive expansion are ignored.
-export function observations(body){
+export function observations(body,fields='',defaults=new Set()){
  if(typeof body!=='string'||body.length>24576)return []
  let s=codeOnly(body).trim()
  if(s.includes('{'))s=s.slice(s.indexOf('{')+1,s.lastIndexOf('}'))
  if(/[{}]|\b(?:if|else|switch|case|throw|return|while|try|catch|assume\w*|for|mock|when|verify|doReturn|assertThrows)\b|->|\?/.test(s))return []
- const vars=new Map(),rows=[]
+ if(typeof fields!=='string'||fields.length>8192)return []
+ const vars=new Map(),rows=[],distinct=new Set()
+ s=codeOnly(fields)+'\n'+s
  for(const row of s.split(';').map(r=>r.trim()).filter(Boolean)){
   const decl=row.match(/^(?:final\s+)?(?:[\w.,<>?\[\] ]+\s+)?(\w+)\s*=\s*(?!=)([\s\S]+)$/)
   const test=row.match(/^(?:(?:org\.junit\.jupiter\.api\.)?Assertions?\.)?assert(True|False|Equals)\s*\(([\s\S]*)\)$/)
-  if(!test&&!decl)return []
+  if(!test&&!decl){
+   if(/^(?:Assertions\.)?assert(?:Null|NotNull)\(\s*[\w.]+(?:\(\)\.\w+)*\(\)\s*\)$/.test(row))continue
+   return []
+  }
   let count=0
   const expanded=(decl?.[2]||test[2]).replace(/(?<![.\w])\w+\b/g,k=>{
    if(!vars.has(k)||++count>20)return k
@@ -108,7 +119,12 @@ export function observations(body){
   if(count>20||expanded.length>16384||vars.size>48)return []
   if(decl){
    if(vars.has(decl[1]))return []
-   vars.set(decl[1],expanded)
+   // Two objects initialized by the same factory text can represent
+   // different branches. Keep separately allocated identities distinct.
+   if(/^new\s+\w*(?:Branch|Location|Site|Tenant|Store)Id\s*\(\s*UUID\.randomUUID\(\)\s*\)$/i.test(expanded.trim())){
+    distinct.add(decl[1])
+    vars.set(decl[1],decl[1])
+   }else vars.set(decl[1],expanded)
    continue
   }
   const args=split(expanded)
@@ -122,7 +138,7 @@ export function observations(body){
   if(!yes&&!no&&!/\bcan[A-Z]\w*\([^()]*\)$/.test(expr))continue
   if(!notice&&/\.(?:isPresent|isDefined|isEmpty)\s*\(\s*\)\s*$/.test(expr))continue
   const truth=equals?args[0]==='true':test[1]==='True'
-  const fact=facts(expr,{notice,expected:truth!==no?'allow':'deny'})
+  const fact=facts(expr,{notice,expected:truth!==no?'allow':'deny'},distinct,defaults)
   if(fact)rows.push(fact)
  }
  return rows
@@ -138,12 +154,18 @@ function supports(r,f){
  if(r.kind==='repeat'&&!f.status)return false
  return true
 }
-export function checkDecisions(rules,methods,risks=[]){
- const observationsByName=methods.flatMap(m=>observations(m.body).map(f=>({...f,name:m.name})))
+export function checkDecisions(rules,methods,risks=[],defaults=new Set()){
+ const observationsByName=methods.flatMap(m=>observations(m.body,m.fields,defaults).map(f=>({...f,name:m.name})))
  return rules.map(rule=>{
   const {kind,role,title,combo,hint}=rule
   const risk=risks.find(x=>x.kind===kind&&(!x.role||x.role===role))
-  const candidates=observationsByName.filter(f=>supports(rule,f))
+  // Permission for a role does not imply permission after an independent veto.
+  const candidates=observationsByName.filter(f=>{
+   if(!supports(rule,f))return false
+   if(rule.kind==='access'&&rule.expected==='allow'&&f.debt>0&&f.scope!=='other')return false
+   if(rule.kind==='quota'&&f.debt>0)return false
+   return true
+  })
   const same=candidates.filter(f=>f.expected===rule.expected)
   const mismatch=rule.expected!=='review'&&candidates.some(f=>f.expected!==rule.expected)
   const state=mismatch?'conflict':same.length?'evidence':rule.expected==='review'?'unknown':'missing'
@@ -155,7 +177,13 @@ export function checkDecisions(rules,methods,risks=[]){
 }
 export async function semanticReview(text,methods,project,state){
  const rules=buildRules(text)
- if(!rules.length)return null
- const risks=await sourceRisks(rules,project,state)
- return {rows:checkDecisions(rules,methods,risks),risks}
+ if(!rules.length&&!/无限期|无期限|不设|没有(?:期限|截止|到期|结束)|无(?:截止|到期|结束)|为空|留空|可空|未(?:设置|填写|指定|提供)|允许缺失|open[- ]ended|nullable|optional|indefinite|unset|no (?:deadline|expiry|expiration|end date)|may be null/i.test(text))return null
+ const defaults=new Set()
+ const risks=await sourceRisks(rules,project,state,defaults,text)
+ if(!rules.length&&!risks.length)return null
+ const rows=checkDecisions(rules,methods,risks,defaults)
+ const nullable=risks.find(x=>x.kind==='nullable')
+ if(nullable)rows.unshift({title:'允许缺少字段的成功事件能否完成后续状态变更',state:'missing',names:[],semantic:true,derived:true,
+  reason:'上下游字段约束可能不一致，请核对实际状态。',risk:nullable,hint:nullable.hint})
+ return {rows,risks}
 }

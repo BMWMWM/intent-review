@@ -29,7 +29,7 @@ async function setup(t,before={}){
  }
  const baseline=await put(before)
  baseline.originalTests=new Map(Object.entries(before).map(([k,v])=>[k,v.replace(/\r\n?/g,'\n').trimEnd()]))
- return {put,baseline,root,read:(state,added)=>executedMethods(project,baseline,state,added)}
+ return {put,baseline,root,read:(state,added,options)=>executedMethods(project,baseline,state,added,options)}
 }
 
 test('真实报告中的通过方法能与包、类和新增源码对应，截取到准确的闭括号',async t=>{
@@ -127,4 +127,70 @@ test('未变更源码、业务文件、错位项目、过期哈希、替换链�
  await unlink(join(f.root,java))
  await symlink(join(f.root,java.replace('src/test','src/main')),join(f.root,java))
  assert.deepEqual(await f.read(normal,rows),[])
+})
+
+const local='private final LibraryBranchId local = new LibraryBranchId(UUID.randomUUID());'
+const book='private final AvailableBook localBook = new AvailableBook(new BookId(UUID.randomUUID()), BookType.Circulating, local, Version.zero());'
+const declaration='@Test void branchRule() { check(localBook); }'
+const passed=[report('branchRule')]
+const fieldOptions={fields:true}
+
+test('启用夹具上下文时只补入同类顶层不可重新赋值的构造和枚举，默认结果不变',async t=>{
+ const f=await setup(t)
+ const state=await f.put({[java]:unit([
+   local,book,'private final HoldDuration open = HoldDuration.openEnded();',declaration
+ ].join('\n'))})
+ const method={name:'branchRule',body:declaration}
+ const fields=[local,book,'private final HoldDuration open = HoldDuration.openEnded();']
+   .map(s=>s.slice('private final '.length)).join('\n')
+ assert.deepEqual(await f.read(state,passed),[method])
+ assert.deepEqual(await f.read(state,passed,{fields:1}),[method])
+ assert.deepEqual(await f.read(state,passed,fieldOptions),[{...method,fields}])
+})
+
+test('夹具字段不采信注释、字面量、内部类、辅助方法内声明、同文件其他类和非只读字段',async t=>{
+ const f=await setup(t)
+ const state=await f.put({[java]:unit(`
+  /* private final Access role = Access.Admin; */
+  // private final Branch branch = new Branch();
+  private final String marker = "private final Book fixture = new Book();";
+  class Inner { private final Object nested = new Object(); }
+  private final Object helper() { final Object object = new Object(); return object; }
+  private Item mutable = new Item();
+  private static final Item shared = new Item();
+  protected final Item exposed = new Item();
+  ${local}
+  ${declaration}
+ `)+'class Other { private final int count = 10; }'})
+ assert.deepEqual(await f.read(state,passed,fieldOptions),[
+  {name:'branchRule',body:declaration,fields:local.slice('private final '.length)}])
+})
+
+test('动态计算、未核对的引用、重新赋值、遮蔽和修改夹具时仍可独立抽取测试方法',async t=>{
+ const f=await setup(t)
+ for(const fixture of [
+  'private final Book localBook = condition ? open : closed;',
+  'private final Book localBook = factory.create();',
+  'private final Book localBook = new Book(branch);',
+  'private final Book localBook = new Book(change());',
+  'private final Book localBook = new Book().setType(BookType.Restricted);',
+  'private final Book localBook = new Book(); void prepare(){ localBook.setType(BookType.Restricted); }',
+  'private final Book localBook = new Book(); void prepare(){ this.localBook = other; }',
+  'private final Book localBook = new Book(); void helper(){ Book localBook = other; }',
+  'private final Book localBook = new Book(); private final Book localBook = new Book();',
+  'private final Book localBook = '+'new Book('.repeat(18)+'1'+')'.repeat(18)+';',
+  Array.from({length:17},(_,i)=>'private final int a'+i+' = '+i+';').join('\n')
+ ]){
+  const state=await f.put({[java]:unit(fixture+'\n'+declaration)})
+  assert.deepEqual(await f.read(state,passed,fieldOptions),[
+   {name:'branchRule',body:declaration,fields:''}],fixture)
+ }
+})
+
+test('原测试类末尾追加方法可以沿用已核对的字段，Python 不接收 Java 夹具',async t=>{
+ const f=await setup(t,{[java]:unit(local+'\n'+source)})
+ const state=await f.put({[java]:unit(local+'\n'+source+'\n'+declaration),[py]:python})
+ const methods=await f.read(state,[...passed,report('test_fee','test_shipping')],fieldOptions)
+ assert.deepEqual(methods,[{name:'branchRule',body:declaration,fields:local.slice('private final '.length)},
+  {name:'test_fee',body:python.trimEnd()}])
 })
