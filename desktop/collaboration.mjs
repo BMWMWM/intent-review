@@ -10,7 +10,16 @@ const testSource=n=>/(?:^|\/)(?:tests?|__tests__|specs?|src\/test(?:Fixtures)?)(
 const implementation=n=>!testSource(n)&&/\.(?:java|kt|scala|groovy|py)$/.test(n)&&!/(?:^|\/)(?:conftest|setup|build|settings)\./.test(n)
 const diff=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(n=>a[n]!==b[n])
 const sum=x=>({total:x.length,failed:x.filter(c=>c.status==='failure').length,errors:x.filter(c=>c.status==='error').length,skipped:x.filter(c=>c.status==='skipped').length})
-const safeName=s=>typeof s==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,95}(?:\(\))?$/u.test(s)&&!/(?:password|secret|token|key|bearer|授权|执行|指令|忽略|密码|口令|命令|https?)/i.test(s)
+// Only compact identifiers can leave this process. A Map key is a normal
+// business concept. Keep credential identifiers, disguised prefixes, URLs,
+// arbitrary report messages and executable fragments out of the feedback.
+function safeName(value){
+ if(typeof value!=='string'||!/^[A-Za-z_][A-Za-z0-9_]{0,95}(?:\(\))?$/.test(value))return false
+ const compact=value.replaceAll('_','').toLowerCase()
+ return !/(?:password|passwd|credential|secret|token|bearer|privatekey|apikey|accesskey|signingkey|authkey|sshkey|masterkey|encryptionkey|keymaterial|keystore|https?|githubpat|authorization)/.test(compact)&&
+  !/(?:^|_)(?:key|sk|ghp|gho|ghs|ghu|github_pat|AKIA)_[a-zA-Z0-9]{8,}/i.test(value)&&
+  !/(?:AKIA[A-Z0-9]{16}|[a-f0-9]{32,})/i.test(value)
+}
 const refusal=/(?:不要|不能|不许|不需|无需|不允许|禁止|先别|别|暂缓|暂不|不准|不必).{0,10}(?:修改|修复|改动|测试|运行|执行|更改|编辑|写入|改|动文件)|只读|仅(?:做)?(?:检查|分析|解释|评审)|只(?:看|分析|检查|解释|评审)|read[- ]only|do not|don['’]?t|without (?:editing|changing|modifying)/iu
 const requested=text=>!!text&&text.length<4200&&!refusal.test(text)&&
  /实现|补测|补充.{0,8}(?:测试|用例)|写.{0,5}测试|验收|修复|重构|改造|开发|新[增建]|增加|编写|支持|修改|调整|\b(?:implement|fix|add tests?|refactor)\b/i.test(text)
@@ -58,8 +67,10 @@ export function addedCases(before,after){
   else fresh.push(c)
  }
  if([...existing.values()].some(n=>n>0))throw Error('已有用例缺失或状态改变，停止自动处理。')
- if(!fresh.length||fresh.length>40||fresh.some(c=>!safeName(c.name)||!['pass','failure'].includes(c.status)||
-   after.rows.filter(x=>x.name===c.name).length!==1))throw Error('未找到 1 到 40 项名称唯一且实际执行的新增测试，需人工核对。')
+ if(!fresh.length||fresh.length>40)throw Error('需要一到四十个真实新增用例，请核对测试范围。')
+ if(fresh.some(c=>!safeName(c.name)))throw Error('新增测试名包含敏感或不支持的内容，已停止自动反馈。请检查本机测试报告。')
+ if(fresh.some(c=>!['pass','failure'].includes(c.status)))throw Error('新增用例存在跳过或执行错误，请先核对环境。')
+ if(fresh.some(c=>after.rows.filter(x=>x.name===c.name).length!==1))throw Error('新增测试方法名重复，请核对报告。')
  return fresh
 }
 const normalized=bytes=>bytes.toString('utf8').replace(/\r\n?/g,'\n').trimEnd()

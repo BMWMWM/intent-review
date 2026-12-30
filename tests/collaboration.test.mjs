@@ -338,3 +338,23 @@ test('直接追加在 Java 测试类的末尾可以验收，已存在方法内�
   assert.equal(out?.decision,extra?undefined:'block')
  }
 })
+
+test('Map 键名不阻塞同轮回传，疑似凭据仍留在本机',async t=>{
+ const tests=[['testNullNoteKey','failure'],['testMissingNoteKey','pass'],['testClearOldNote','failure'],
+  ['testKeepOldNote','pass'],['testEmptyNote','pass'],['testTextNote','pass']]
+ const f=await fixture(t,{outcomes:[[original,...tests],[original,...tests.map(([name])=>[name,'pass'])]]})
+ await f.add()
+ const reply=await f.submit()
+ assert.equal(reply.decision,'block')
+ assert.match(reply.reason,/testNullNoteKey、testClearOldNote/)
+ assert.deepEqual(JSON.parse(feedbackJSON('stop',reply)),reply)
+ await f.fix()
+ assert.equal(await f.verify(),null)
+ assert.equal(f.last().phase,'complete')
+ assert.equal(f.last().results.length,6)
+ for(const name of ['api_key_id','testApiKey','testAccessKey','privateKeyTest','test_token','test_ghp_1234abcdefgh','test_key_ABCDEFGHIJKLMN','test_Master_Key']){
+  const before=suiteOf(receipt({complete:true,snapshot:'x'},[original]))
+  const after=suiteOf(receipt({complete:true,snapshot:'y'},[original,[name,'failure']]))
+  assert.throws(()=>addedCases(before,after),/敏感/)
+ }
+})
