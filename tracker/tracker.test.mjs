@@ -576,15 +576,15 @@ test('慢反馈不会卡住事件发布，撤销再开启来源也拒绝旧结�
   assert.equal(tracker.state.events.length,3)
 })
 
-test('停止反馈等待可超过旧版 1.2 秒，提示超时则放行且不漏记录',socketOnly,async t=>{
+test('停止反馈等待可超过旧版 1.2 秒，Claude 提示超时则放行且不漏记录',socketOnly,async t=>{
   const {open,east}=await fixture(t)
-  const tracker=await open({sources:['codex'],feedback:async e=>{
+  const tracker=await open({sources:['codex','claude'],feedback:async e=>{
     if(e.type==='prompt')return new Promise(()=>{})
     await new Promise(resolve=>setTimeout(resolve,1450))
     return retry
   }})
   const [first,second]=await Promise.all([
-    invokeHook(east,'codex','UserPromptSubmit',{prompt:'核对'}),
+    invokeHook(east,'claude','UserPromptSubmit',{prompt:'核对'}),
     invokeHook(east,'codex','Stop')
   ])
   assert.deepEqual(first,{})

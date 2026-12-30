@@ -5,7 +5,18 @@ import { feedbackSources, hookSources } from './setup.mjs'
 
 export const sources = Object.freeze(['manual',...hookSources])
 const maxRequest = 128 * 1024
-const feedbackType = e => feedbackSources.includes(e.source) && ['prompt','stop'].includes(e.type)
+// Cold-start Codex hooks need time to attach to the restored project. End the
+// callback before the socket and the socket before the CLI. v4 command hooks
+// still have their own shorter timeout in the client.
+export function feedbackLimits(source,type) {
+  if (!feedbackSources.includes(source)) return
+  if (type === 'stop') return source === 'codex' ?
+    {callback:311000,socket:315000,client:320000} : {callback:139000,socket:140000,client:145000}
+  if (source === 'codex' && (type === 'session'||type === 'prompt')) {
+    return {callback:8500,socket:9000,client:9500}
+  }
+  if (type === 'prompt') return {callback:2400,socket:2600,client:2900}
+}
 const maxReply = 8192
 // Neither a native callback nor a local socket can supply arbitrary hook
 // controls. Construct a new object with only the fields for this exact event.
@@ -16,11 +27,12 @@ export function feedbackJSON(type,value) {
     /\p{Script=Han}/u.test(text) &&
     /^[\p{Script=Han}a-zA-Z0-9 \n，。！？、：；（）《》【】「」“”‘’·…—～,.!?:;()\[\]_'"+=#%\/-]+$/u.test(text) &&
     !/(?:^|[^\p{L}\p{N}_-])\/|\.\.\/|:\/|\b(?:bash|sh|zsh|cmd|powershell|curl|wget)\s/iu.test(text)
-  if (type === 'prompt' && exact(value,['hookSpecificOutput'])) {
+  if ((type === 'prompt'||type === 'session') && exact(value,['hookSpecificOutput'])) {
+    const hookEventName = type === 'session' ? 'SessionStart' : 'UserPromptSubmit'
     const out = value.hookSpecificOutput
-    if (exact(out,['hookEventName','additionalContext']) && out.hookEventName === 'UserPromptSubmit' &&
+    if (exact(out,['hookEventName','additionalContext']) && out.hookEventName === hookEventName &&
         valid(out.additionalContext)) {
-      return JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:out.additionalContext}})
+      return JSON.stringify({hookSpecificOutput:{hookEventName,additionalContext:out.additionalContext}})
     }
   }
   if (type === 'stop' && exact(value,['decision','reason']) && value.decision === 'block' && valid(value.reason)) {
@@ -61,7 +73,8 @@ export async function listen(project, isAllowed, receive) {
       if (data?.worktree !== project.worktree || !isAllowed(data.source)) return socket.end('off')
       if (data.type === 'available') return socket.end('ready')
       // Only the two synchronous clients can wait for a native response.
-      if (feedbackType(data)) socket.setTimeout(data.type === 'stop' ? 140000 : 2600)
+      const limits = feedbackLimits(data.source,data.type)
+      if (limits) socket.setTimeout(limits.socket)
       receive(data).then(ok => socket.end(ok), () => socket.end('invalid'))
     })
   })
@@ -100,10 +113,14 @@ export async function send(project, event) {
   if (Buffer.byteLength(data) > maxRequest) throw unavailable()
   return new Promise((resolve,reject) => {
     const socket = connect(file,() => socket.write(data))
-    const feedback = feedbackType(event)
-    const timeout = feedback ? (event.type === 'stop' ? 145000 : 2900) : event.source === 'manual' ? 10000 : 1200
+    const feedback = feedbackLimits(event.source,event.type)
+    const timeout = feedback?.client ?? (event.source === 'manual' ? 10000 : 1200)
     socket.setTimeout(timeout, () => socket.destroy())
-    socket.on('error',() => reject(unavailable()))
+    socket.on('error',err => {
+      const failure = unavailable()
+      if (err.code === 'ENOENT' || err.code === 'ECONNREFUSED') failure.code = err.code
+      reject(failure)
+    })
     let response = ''
     socket.setEncoding('utf8')
     socket.on('data', chunk => {

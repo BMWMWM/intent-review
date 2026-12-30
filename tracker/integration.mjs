@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, isAbsolute } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { digest, MiB, projectRoot } from './project.mjs'
-import { feedbackSources, hookTemplate, setup } from './setup.mjs'
+import { feedbackSources, hookTemplate, setup, standardTemplate } from './setup.mjs'
 
 export const paths = Object.freeze({
   codex: '.codex/hooks.json',
@@ -82,23 +82,33 @@ function parse(bytes) {
   } catch { invalid() }
 }
 
-function plan(ctx, snapshot, command, previous, removing) {
+function plan(ctx, snapshot, command, previous, removing, sessionStart) {
   const {source, root, project} = ctx
-  const desired = JSON.parse(setup(source,root,command)).hooks
-  const manual = [desired, JSON.parse(setup(source,root,command,true)).hooks]
+  const data = parse(snapshot.bytes)
+  if (sessionStart && source!=='codex') invalid()
+  const generate = template => JSON.parse(setup(source,root,command,template)).hooks
+  const standard = generate(standardTemplate)
+  const extended = source==='codex' && generate(hookTemplate)
+  // Reading a v4 project must not force an upgrade or invalidate a remembered
+  // connection. Complete manual v5 definitions work without claiming them.
+  const installed = extended && ['UserPromptSubmit','Stop','SessionStart'].every(event =>
+    Array.isArray(data.hooks?.[event]) && data.hooks[event].some(item => equal(item,extended[event][0])))
+  const sessions = source==='codex' && (sessionStart || previous?.template===hookTemplate || installed)
+  const desired = sessions ? extended : standard
+  const manual = [standard,generate(true)]
+  if (extended) manual.push(extended)
   if (feedbackSources.includes(source)) {
-    for (const version of [2,3]) manual.push(JSON.parse(setup(source,root,command,version)).hooks)
+    for (const version of [2,3]) manual.push(generate(version))
   }
   const events = Object.keys(desired)
   if (previous && (previous.source !== source || previous.worktree !== project.worktree ||
-      (previous.template !== undefined && ![2,3,hookTemplate].includes(previous.template)) ||
+      (previous.template !== undefined && ![2,3,standardTemplate,hookTemplate].includes(previous.template)) ||
       typeof previous.command !== 'string' || !Array.isArray(previous.events) ||
       !Array.isArray(previous.created) || !previous.events.every(e => events.includes(e)) ||
       !previous.created.every(e => previous.events.includes(e)))) changed()
   // A v0.2 receipt owns only the exact v0.2 commands it recorded, even if
   // the application path hasn't changed. Manual entries retain no ownership.
   const old = previous && JSON.parse(setup(source,root,previous.command,previous.template ?? 2)).hooks
-  const data = parse(snapshot.bytes)
   const cursor = source === 'cursor'
   if (cursor && Object.hasOwn(data,'version') && data.version !== 1) invalid()
   const versionMissing = cursor && !Object.hasOwn(data,'version')
@@ -124,12 +134,15 @@ function plan(ctx, snapshot, command, previous, removing) {
         if ((handler.type === 'command' || Object.hasOwn(handler,'command')) &&
             (typeof handler.command !== 'string' || !handler.command.trim())) invalid()
       }
-      if (mine && equal(entry,old[event][0])) managed = true
-      else if (!manual.some(template => equal(entry,template[event][0]))) {
+      if (mine && equal(entry,old[event]?.[0])) managed = true
+      else if (!manual.some(template => equal(entry,template[event]?.[0]))) {
         if (handlers.some(h => typeof h.command === 'string' &&
             /\bhook\s+--source\b|--bridge\s+hook\b/.test(h.command))) ambiguous()
         continue
-      } else if (feedbackSources.includes(source) && !equal(entry,desired[event][0])) manualOldHook = true
+      } else if (feedbackSources.includes(source) && !equal(entry,desired[event][0])) {
+        if (sessions && !removing) fail('已有手动通知需要调整。请手动核对会话启动、提交与结束通知，原配置已保留。')
+        manualOldHook = true
+      }
       if (match !== -1) ambiguous()
       match = i
     }
@@ -161,6 +174,7 @@ function plan(ctx, snapshot, command, previous, removing) {
   const managed = owned.length > 0
   const message = complete && manualOldHook ? '已保留旧版手动通知。如需回传验收反馈，请手动更新对应命令并在开发工具中重新审核。'
     : complete ? (managed ? '项目配置已就绪。' : '已找到匹配的手动配置，无需重复添加。')
+    : sessions ? '确认后配置 Codex 会话启动通知，调整提交和结束通知的等待时间。请逐项重新审核后再开启本地对话。'
     : feedbackSources.includes(source) && updated.length && previous.command === command ?
       '确认后更新助手添加的通知，支持回传验收反馈。请在开发工具中重新审核变更项，再新开本地对话。'
     : updated.length ? '助手位置有变化，确认后更新原有命令并补齐缺少的事件。'
@@ -169,7 +183,7 @@ function plan(ctx, snapshot, command, previous, removing) {
   // If the user replaced the file, stale ownership of an empty file, hooks
   // object or empty event array must not carry over to a fresh installation.
   const receipt = !managed && !added.length ? null : {
-    source, worktree:project.worktree, command, template:hookTemplate,
+    source, worktree:project.worktree, command, template:sessions?hookTemplate:standardTemplate,
     events:events.filter(e=>owned.includes(e)||added.includes(e)),
     created, hooksCreated:hooksMissing || (managed && !!previous.hooksCreated),
     fileCreated:!snapshot.before || (managed && !!previous.fileCreated),
@@ -177,7 +191,8 @@ function plan(ctx, snapshot, command, previous, removing) {
   }
   return {receipt, output:complete ? undefined : data, info:{
     state, message, path:paths[source], revision:snapshot.revision, exists:!!snapshot.before,
-    events, managed, added, updated, feedbackReady:complete&&!manualOldHook&&feedbackSources.includes(source)
+    events, managed, added, updated, feedbackReady:complete&&!manualOldHook&&feedbackSources.includes(source),
+    sessionReady:!!(complete&&sessions&&!manualOldHook)
   }}
 }
 
@@ -223,7 +238,7 @@ function commit(ctx, snapshot, output) {
   }
 }
 
-async function run(root,source,command,previous,action,revision) {
+async function run(root,source,command,previous,action,revision,options) {
   try {
     if (!Object.hasOwn(paths,source) || !isAbsolute(root) || typeof command !== 'string') invalid()
     const project = await projectRoot(root)
@@ -231,7 +246,7 @@ async function run(root,source,command,previous,action,revision) {
     const ctx = {root,source,project,file,dir:dirname(file)}
     const snapshot = inspect(ctx)
     if (action !== 'preview' && revision !== snapshot.revision) changed()
-    const result = plan(ctx,snapshot,command,previous,action === 'remove')
+    const result = plan(ctx,snapshot,command,previous,action === 'remove',options?.sessionStart===true)
     if (action === 'preview') return result.info
     if (result.output !== undefined) commit(ctx,snapshot,result.output)
     return result.receipt
@@ -243,11 +258,11 @@ async function run(root,source,command,previous,action,revision) {
   }
 }
 
-export async function preview(root,source,command,previous=null) {
-  return run(root,source,command,previous,'preview')
+export async function preview(root,source,command,previous=null,options) {
+  return run(root,source,command,previous,'preview',undefined,options)
 }
-export async function apply(root,source,command,revision,previous=null) {
-  return run(root,source,command,previous,'apply',revision)
+export async function apply(root,source,command,revision,previous=null,options) {
+  return run(root,source,command,previous,'apply',revision,options)
 }
 export async function remove(root,source,receipt,revision) {
   return run(root,source,receipt?.command,receipt,'remove',revision)

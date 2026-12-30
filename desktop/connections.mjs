@@ -34,8 +34,8 @@ function records(userData,worktree){
    }finally{try{fs.unlinkSync(tmp)}catch{}}
  }}
 }
-async function inspect(root,source,cmd,previous){
- try{return await preview(root,source,cmd,previous)}
+async function inspect(root,source,cmd,previous,options){
+ try{return await preview(root,source,cmd,previous,options)}
  catch(e){return {state:'conflict',message:errorFor(e),path:paths[source],events:[],managed:false}}
 }
 // Remembered sources only resume on explicit re-selection of the same directory.
@@ -58,10 +58,10 @@ export function connector({context,command,userData,confirm}){
   if(!ctx?.tracker||context()?.tracker!==ctx.tracker||ctx.paused||
     (await projectRoot(ctx.root)).worktree!==ctx.tree||context()?.tracker!==ctx.tracker)throw changed()
  }
- const detail=async(ctx,source)=>{
+ const detail=async(ctx,source,options)=>{
   const store=records(userData,ctx.tree)
   const item=store.data[source]||{}
-  const plan=await inspect(ctx.root,source,command,item.receipt)
+  const plan=await inspect(ctx.root,source,command,item.receipt,options)
   return {store,item,plan}
  }
  async function list(tree){
@@ -72,25 +72,28 @@ export function connector({context,command,userData,confirm}){
   const values=await Promise.all(hookSources.map(async source=>{
    const {item,plan}=await detail(ctx,source)
    const {state,managed,message,revision,events}=plan
-   return {source,path:paths[source],state,message,feedbackReady:!!plan.feedbackReady,managed:!!managed,revision,events,
+   return {source,path:paths[source],state,message,feedbackReady:!!plan.feedbackReady,sessionReady:!!plan.sessionReady,managed:!!managed,revision,events,
      known:!!found[source],remembered:!!item.auto&&revision===item.revision&&state==='ready'&&item.command===command}
   }))
   await valid(ctx)
   return {ok:true,values}
  }
- async function change({source,tree,revision,action}={}){
+ async function change({source,tree,revision,action,sessionStart=false}={}){
   if(changing)return {ok:false,error:'正在更新接入设置，请稍候。'}
   const ctx=context()
   if(!isClient(source)||!ctx||ctx.tree!==tree||!['enable','disable','remove'].includes(action))throw changed()
+  if(typeof sessionStart!=='boolean'||(sessionStart&&(source!=='codex'||action!=='enable')))throw changed()
   changing=true
   try{
    await valid(ctx)
-   const {store,item,plan}=await detail(ctx,source)
+   const {store,item,plan}=await detail(ctx,source,{sessionStart})
+   if(sessionStart&&plan.state==='conflict')throw new Error(plan.message)
    if(action!=='disable'){
     if(plan.state==='conflict'||!plan.revision||revision!==plan.revision)throw changed()
     if(action==='remove'&&!plan.managed)throw new Error('无法确认由助手添加的条目，请手动核对。')
     const removing=action==='remove'
-    const writeInfo=plan.state==='partial'&&plan.managed?plan.message:plan.state==='ready'?'本项目已存在匹配配置，不重复写入。':
+    const writeInfo=sessionStart&&plan.state!=='ready'?plan.message:
+      plan.state==='partial'&&plan.managed?plan.message:plan.state==='ready'?'本项目已存在匹配配置，不重复写入。':
       '只合并当前项目中本助手需要的通知项，保留其他设置。不要将含本机路径的配置提交到共享仓库。'
     const ok=await confirm({
      type:'question',title:'编程验收助手',
@@ -107,11 +110,11 @@ export function connector({context,command,userData,confirm}){
    if(action==='enable'){
     // Check local storage before touching a project. Avoid adopting existing manual configuration.
     store.save()
-    receipt=await apply(ctx.root,source,command,revision,receipt)
+    receipt=await apply(ctx.root,source,command,revision,receipt,{sessionStart})
     const updated=await inspect(ctx.root,source,command,receipt)
     store.data[source]={command,receipt,auto:updated.state==='ready',revision:updated.revision}
     store.save()
-    if(updated.state!=='ready')throw new Error('配置未能确认，请刷新检查。未开启接收。')
+    if(updated.state!=='ready'||(sessionStart&&!updated.sessionReady))throw new Error('配置未能确认，请刷新检查。未开启接收。')
     await valid(ctx)
     await ctx.set([...new Set([...ctx.sources(),source])])
     await valid(ctx)

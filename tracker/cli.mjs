@@ -5,9 +5,10 @@ import path from 'node:path'
 import { writeSync } from 'node:fs'
 import { projectRoot, relativeName, MiB } from './project.mjs'
 import { codexStop, feedbackJSON, mask, send } from './bridge.mjs'
-import { feedbackSources, hookSources } from './setup.mjs'
+import { codexSessionSources, feedbackSources, hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
+const validId = value => typeof value === 'string' && /^[\p{L}\p{N}._:@+-]{1,128}$/u.test(value)
 
 const help = `本轮验收接入工具。需先打开相同项目并授权来源。
   prompt --project .                                  从标准输入分享本轮要求
@@ -48,7 +49,15 @@ export function fromHook(project, source, data) {
     }
     return
   }
-  if (!inProject(data.cwd) || !data.session_id || (source === 'codex' && !data.turn_id)) return
+  if (!inProject(data.cwd) || !data.session_id || (source==='codex' && !validId(data.session_id))) return
+  if (data.hook_event_name === 'SessionStart') {
+    if (source !== 'codex' || data.agent_type || data.agent_transcript_path ||
+        !codexSessionSources.includes(data.source)) return
+    // SessionStart is not scoped to a turn. Never forward context, transcript
+    // references or text attached to the initial session notification.
+    return {type:'session',source,sessionId:data.session_id,sessionSource:data.source,taskId:'',text:''}
+  }
+  if (source === 'codex' && !validId(data.turn_id)) return
   const event = {source, sessionId:data.session_id,taskId:source === 'codex' ? data.turn_id : data.prompt_id || data.turn_id || ''}
   if (data.hook_event_name === 'UserPromptSubmit') {
     if (data.source && source === 'qwen') return
@@ -76,7 +85,7 @@ export function fromHook(project, source, data) {
     return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}
 }
 
-export async function runCli(args) {
+export async function runCli(args,{canWake,wake}={}) {
   const [type,...rest] = args
   if (!type || type === '--help' || type === 'help') { console.log(help); return 0 }
   const hook = type === 'hook'
@@ -87,20 +96,39 @@ export async function runCli(args) {
       path:{...str,multiple:true},bind:{...str,multiple:true}
     }})
     if (!v.project || (hook && !path.isAbsolute(v.project))) throw new Error()
-    if (v.feedback !== undefined && (!hook || !feedbackSources.includes(v.source) ||
-        !['prompt','stop'].includes(v.feedback))) throw new Error()
+    if (v.feedback !== undefined) {
+      const supported = v.feedback === 'session' ? v.source === 'codex' :
+        feedbackSources.includes(v.source) && ['prompt','stop'].includes(v.feedback)
+      if (!hook || !supported) throw new Error()
+    }
     const project = await projectRoot(v.project)
-    let event
+    let event, needsWake = false
     // The client can still invoke its script after app-side revocation.
     // Check the specific project and source before consuming prompt input.
     if (hook || type === 'prompt') {
       const source = hook ? v.source : 'manual'
       if (hook && !hookSources.includes(source)) return 0
-      if (await send(project,{source,type:'available'}) !== 'ready') throw new Error()
+      try {
+        if (await send(project,{source,type:'available'}) !== 'ready') throw new Error()
+      } catch (err) {
+        // Never consume a prompt on explicit refusal, timeout, unsafe socket
+        // paths or a failed native grant check. Only retry the availability
+        // probe; the actual event is never retransmitted.
+        if (source !== 'codex' || v.feedback === 'stop' ||
+            !['ENOENT','ECONNREFUSED'].includes(err.code) ||
+            typeof canWake !== 'function' || typeof wake !== 'function' ||
+            await canWake(project) !== true) throw err
+        needsWake = true
+      }
     }
     if (hook) {
       event = fromHook(project,v.source,JSON.parse(await stdin(MiB,1500)))
-      if (!event || (v.feedback && event.type !== v.feedback && event.type !== 'error')) return 0
+      if (!event) return 0
+      if (v.feedback && event.type !== v.feedback && !(event.type === 'error' && v.feedback !== 'session')) return 0
+      if (needsWake) {
+        if (!['prompt','session'].includes(event.type) || await wake(project,Object.freeze(event)) !== true) return 0
+        if (await send(project,{source:v.source,type:'available'}) !== 'ready') return 0
+      }
       const received = await send(project,event)
       if (feedbackSources.includes(v.source) && event.type !== 'error' && received.startsWith('{')) {
         const json = feedbackJSON(event.type,JSON.parse(received))

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { digest, MiB, projectRoot, relativeName, reportFile, scan } from './project.mjs'
-import { codexStop, feedbackJSON, listen, mask, sources as allowedSources } from './bridge.mjs'
-import { feedbackSources } from './setup.mjs'
+import { codexStop, feedbackJSON, feedbackLimits, listen, mask, sources as allowedSources } from './bridge.mjs'
+import { codexSessionSources, feedbackSources } from './setup.mjs'
 
 const invalid = () => { throw new Error('无效的本轮记录或未获授权。') }
 function id(value) {
@@ -177,7 +177,7 @@ export async function openTracker(root, onUpdate, options = {}) {
   async function feedback(event) {
     const {source,type} = event
     if (typeof options.feedback !== 'function' || !feedbackSources.includes(source) ||
-        !event.sessionId || (source === 'codex' && !event.taskId)) return 'ok'
+        !event.sessionId || (source === 'codex' && type !== 'session' && !event.taskId)) return 'ok'
     const readonly = Object.freeze({...event,files:Object.freeze({}),
       paths:Object.freeze([]),bindings:Object.freeze([])})
     const task = Promise.resolve().then(() => allowed(source) ? options.feedback(readonly) : null)
@@ -186,7 +186,7 @@ export async function openTracker(root, onUpdate, options = {}) {
     let release
     const cancel = new Promise(resolve => { release = () => resolve(null) })
     waiting.set(release,source)
-    const timer = setTimeout(release,type === 'stop' ? 139000 : 2400)
+    const timer = setTimeout(release,feedbackLimits(source,type).callback)
     timer.unref()
     try {
       const response = await Promise.race([task,cancel])
@@ -197,6 +197,13 @@ export async function openTracker(root, onUpdate, options = {}) {
 
   async function receive(data) {
     const {type,source} = data
+    if (type === 'session') {
+      if (source !== 'codex' || !allowed(source) || !id(data.sessionId) ||
+          !codexSessionSources.includes(data.sessionSource)) invalid()
+      // Guidance only. No renderer event, scan, turn state or evidence.
+      return feedback({id:randomUUID(),type,source,sessionId:data.sessionId,sessionSource:data.sessionSource,
+        worktree:project.worktree,taskId:'',text:'',at:new Date().toISOString()})
+    }
     if (!allowed(source) || !['stop','prompt','error','begin','change','report'].includes(type)) invalid()
     if (source !== 'manual' && !['prompt','stop','error'].includes(type)) invalid()
     const event = {

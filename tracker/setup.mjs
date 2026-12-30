@@ -3,10 +3,12 @@
 export const hookSources = Object.freeze(['claude','qwen','codex','cursor'])
 // Receipts before template 3 had no version. Keep exact old definitions for
 // comparison only, including the original boolean legacy argument (v0.1).
-export const hookTemplate = 4
+export const standardTemplate = 4
+export const hookTemplate = 5
 export const feedbackSources = Object.freeze(['codex','claude'])
+export const codexSessionSources = Object.freeze(['startup','resume','clear','compact','fork'])
 const quote = text => "'" + text.replaceAll("'", "'\\''") + "'"
-export function setup(source, root, command, template = hookTemplate) {
+export function setup(source, root, command, template = standardTemplate) {
   if (!hookSources.includes(source) || !root || !command || !root.startsWith('/') ||
       /[\r\n\0]/.test(root + command)) throw new Error('请先选择项目和本机客户端。')
   const line = command + ' hook --source ' + source + ' --project ' + quote(root)
@@ -26,12 +28,17 @@ export function setup(source, root, command, template = hookTemplate) {
   const events = ['UserPromptSubmit','Stop']
   if (source !== 'codex') events.push('StopFailure')
   if (source === 'claude' || source === 'codex') events.push('Interrupt')
+  const sessions = template === hookTemplate && source === 'codex'
+  if (sessions) events.push('SessionStart')
   return JSON.stringify({hooks:Object.fromEntries(events.map(event => {
     const stop = source === 'codex' && event === 'Stop'
-    if (template === hookTemplate && feedbackSources.includes(source) &&
-        ['UserPromptSubmit','Stop'].includes(event)) {
-      const prompt = event === 'UserPromptSubmit'
-      return [event,[{hooks:[{type:'command',command:feedback(prompt?'prompt':'stop'),async:false,timeout:prompt?4:155}]}]]
+    if ([standardTemplate,hookTemplate].includes(template) && feedbackSources.includes(source) &&
+        ['UserPromptSubmit','Stop','SessionStart'].includes(event)) {
+      const type = event === 'SessionStart' ? 'session' : event === 'Stop' ? 'stop' : 'prompt'
+      // Retain the v4 commands byte for byte; only approved v5 Codex projects
+      // can wait for a cold start and the first full engineering test.
+      const timeout = type === 'stop' ? (sessions?330:155) : (sessions?12:4)
+      return [event,[{hooks:[{type:'command',command:feedback(type),async:false,timeout}]}]]
     }
     // Receipt matching must reproduce the earlier one-way templates exactly.
     return [event, [{hooks:[{
