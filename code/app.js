@@ -695,11 +695,28 @@ async function run(fn,msg){
   if(msg)toast(msg)
  }catch{hint('操作未完成，请重试。')}finally{busy=false}
 }
+// File-picker replies and tracker events travel on separate IPC channels.
+// Continue only when the matching project/report has actually reached the view.
+let selectionReady=null
+function waitForSelection(matches){
+ if(matches())return Promise.resolve(true)
+ return new Promise(resolve=>{
+  const finish=ok=>{clearTimeout(timer);selectionReady=null;resolve(ok)}
+  const timer=setTimeout(()=>finish(false),4000)
+  selectionReady=()=>{if(matches())finish(true)}
+ })
+}
 function openProject(openConnections=false){
  if(!host)return toast('项目跟踪需要桌面应用。')
  const f=async()=>{
   let success=false
-  await run(async()=>{const r=await host.chooseProject();success=r?.ok;return r},openConnections?'':'已打开所选项目')
+  await run(async()=>{
+   const r=await host.chooseProject()
+   if(!r?.ok)return r
+   success=await waitForSelection(()=>!!project&&(!r.worktree||project.worktree===r.worktree))
+   if(!success)return {ok:false,error:'未取得项目状态，请刷新项目后再接入。'}
+   return r
+  },openConnections?'':'已打开所选项目')
   if(success&&openConnections&&project)await connectors()
  }
  if(project)return ask('切换项目','切换后会停止当前跟踪并清空本轮要求与证据。','选择新项目',f)
@@ -748,7 +765,14 @@ function act(a,k){
    if(paused)return
    void (async()=>{
     let proceed=false
-    await run(async()=>{const answer=await host.chooseReport(false);proceed=answer.ok;return answer})
+    const tree=project?.worktree
+    await run(async()=>{
+     const answer=await host.chooseReport(false)
+     if(!answer?.ok)return answer
+     proceed=await waitForSelection(()=>project?.worktree===tree&&(answer.report?project.watchReports.includes(answer.report):!!watchedReport()))
+     if(!proceed)return {ok:false,error:'未取得所选报告，请刷新项目后重新关联。'}
+     return answer
+    })
     if(proceed&&watchedReport())batch()
     else if(proceed)toast('未能读取该报告，请检查文件格式。')
    })();break
@@ -840,7 +864,7 @@ area.addEventListener('input',e=>{if(e.target.id==='quick')draftText=e.target.va
 panel.addEventListener('input',()=>{if($('#formhint'))$('#formhint').textContent=''})
 area.addEventListener('change',e=>{if(e.target.id==='reportPicker'){rid=e.target.value;draw()}})
 panel.addEventListener('cancel',()=>host?.cancelModel())
-host?.onUpdate(projectUpdate)
+host?.onUpdate(state=>{projectUpdate(state);selectionReady?.()})
 host?.onControl(s=>{
  if(s==='disconnected')reset()
  if(s==='runner-off'){

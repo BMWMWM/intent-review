@@ -235,7 +235,7 @@ function initIPC(){
   watch={root,sources:restored,identity:identity.worktree,reports:restore?.report?[restore.report]:[],paused:false,restore}
   const mine=await connect()
   if(mine!==epoch)return {cancel:true}
-  return {ok:true}
+  return {ok:true,worktree:identity.worktree}
  })
  handle('refresh',async()=>{if(!tracker)return {ok:false,error:'当前没有跟踪中的项目。'};await tracker.refresh();return {ok:true}})
  handle('disconnect',()=>{drop();send('control','disconnected');return {ok:true}})
@@ -254,7 +254,7 @@ function initIPC(){
    revokeRunner();send('control','runner-off')
    const old=watch.reports;watch.reports=files
    try{await tracker.setReports(files)}catch(e){if(current===epoch)watch.reports=old;throw e}
-   return {ok:true}
+   return current===epoch?{ok:true,report:files[0]}:{cancel:true}
  })
  handle('review-history',async(tree,action,rows)=>{
   if(!watch||watch.identity!==tree)return {ok:false,error:'请先选择当前项目。'}
