@@ -17,7 +17,7 @@ const generated={className:'DeliveryProbe',source:'public final class DeliveryPr
 const failure='IR1 0 FAIL 6\n',pass='IR1 0 PASS 0\n'
 const ok=stdout=>({status:'ok',stdout,dependenciesHash:'b'.repeat(64)})
 const prepared='59da28cf-0707-47da-824c-839306a42f65'
-async function fixture(t,{results=[failure,failure,pass],program=generated,repair=true,oldFails=false,normalFails=false}={}){
+async function fixture(t,{results=[failure,failure,pass],program=generated,repair=true,oldFails=false,normalFails=false,mutation=null,plan=[baseCase]}={}){
  const root=await mkdtemp(join(tmpdir(),'ir-standalone-'))
  t.after(()=>rm(root,{recursive:true,force:true}))
  await mkdir(join(root,'src/main/java'),{recursive:true})
@@ -38,8 +38,8 @@ async function fixture(t,{results=[failure,failure,pass],program=generated,repai
  }
  const baseline=receipt(await refresh())
  const round=await createReview({root,baseline,refresh,automatic:true,source:'codex',allowRepair:repair,valid:()=>true,notify:d=>logs.push(d),
-  planBefore:async()=>({cases:[baseCase]}),memories:[{summary:'低于门槛收取配送费。',tests:['original']}],
-  independentTest:{parse:parseIsolatedOutput,write:async input=>{writes.push(input);return program},execute:async input=>{
+  planBefore:async()=>({cases:plan}),memories:[{summary:'低于门槛收取配送费。',tests:['original']}],
+  independentTest:{mutation,parse:parseIsolatedOutput,write:async input=>{writes.push(input);return typeof program==='function'?program():program},execute:async input=>{
    calls.push(input)
    const value=results[calls.length-1]
    if(typeof value==='function')return value(input)
@@ -141,4 +141,145 @@ test('历史回归、只读限制、转交文字变形以及撤销优先于独�
  assert.equal(await waiting,null)
  assert.equal(interrupted.last().phase,'stopped')
  assert.equal(interrupted.calls.length,1)
+})
+
+const altered=(stdout,meta={})=>job=>({...ok(stdout),mutationId:job.mutationId,mutationApplied:true,
+ mutationHash:'d'.repeat(64),mutationClassHash:'e'.repeat(64),...meta})
+const stronger={...generated,source:generated.source.replace('String[] input','String[] actual'),
+ cases:[{...generated.cases[0],expressionHash:'c'.repeat(64),supplement:true,scenario:'订单五十一元。',
+ feedback:'五十一元订单应当免配送费。'}]}
+function service({apply=()=>stronger,count=1}={}){
+ const issued=Array.from({length:count},(_,i)=>({id:'held-'+i,label:'金额边界',method:'fee',file:'Delivery.java',line:3+i,hint:'考虑等值'}))
+ const calls=[],released=[]
+ return {calls,issued,released,mutation:{
+  candidates:async()=>issued,release:items=>released.push(...items),
+  strengthen:async input=>{calls.push(input);return apply(input)}
+ }}
+}
+test('变异先检出、漏检及补强后检出分别记录，人工偏差不触发修复',async t=>{
+ const s=service({count:2})
+ const f=await fixture(t,{...s,results:[pass,altered(failure),altered(pass),pass,altered(failure)]})
+ await f.start();await f.add()
+ assert.equal(await f.submit(),null)
+ const view=f.last().isolated
+ assert.equal(f.last().phase,'complete')
+ assert.equal(f.last().repairRequested,false)
+ assert.equal(s.calls.length,1)
+ assert.deepEqual(s.calls[0].survivors,[{method:'fee',label:'金额边界',hint:'考虑等值'}])
+ assert.ok(!JSON.stringify(s.calls[0].survivors).includes('FAIL'))
+ assert.deepEqual(f.calls.map(j=>j.mutationId),[undefined,'held-0','held-1',undefined,'held-1'])
+ assert.equal(view.mutation.initial,1)
+ assert.equal(view.mutation.improved,1)
+ assert.equal(view.mutation.survived,0)
+ assert.deepEqual(view.mutation.items[1].extraHits,[1])
+ assert.equal(view.passed,2)
+ assert.equal(view.covered,1)
+ assert.equal(view.extraSource,stronger.source)
+ assert.deepEqual(s.released,s.issued)
+})
+test('变异结果未验证、执行出错、依赖变化及重放字节不符，均不得计为检出',async t=>{
+ for(const result of [{status:'compile'},{status:'timeout'},ok(failure),altered(failure,{mutationId:'wrong'}),
+  altered(failure,{dependenciesHash:'a'.repeat(64)}),altered('IR1 0 ERROR\n'),altered(failure,{mutationApplied:false})]){
+  const s=service()
+  const f=await fixture(t,{...s,results:[pass,result]})
+  await f.start();await f.add()
+  assert.equal(await f.submit(),null)
+  const v=f.last().isolated
+  assert.equal(v.mutation.inconclusive,1)
+  assert.equal(v.mutation.initial,0)
+  assert.equal(s.calls.length,0)
+  assert.equal(v.status,'pass')
+ }
+ const s=service(),f=await fixture(t,{...s,results:[pass,altered(pass),pass,altered(failure,{mutationClassHash:'f'.repeat(64)})]})
+ await f.start();await f.add()
+ await f.submit()
+ assert.equal(f.last().isolated.mutation.improved,0)
+ assert.equal(f.last().isolated.mutation.items[0].after,'unknown')
+})
+test('补强断言在真实版本失败要独立复现，沿用两份程序复验同一修复，不能重复补强',async t=>{
+ const s=service()
+ const f=await fixture(t,{...s,results:[pass,altered(pass),failure,pass,failure,pass,pass]})
+ await f.start();await f.add()
+ const reply=await f.submit()
+ assert.match(reply.reason,/五十一元订单/)
+ assert.doesNotMatch(reply.reason,/金额边界|变异|held-0/)
+ assert.equal(f.last().isolated.reproduced,true)
+ const initial=f.last().isolated
+ await f.change('n>=50?0:6');await f.finish()
+ assert.equal(f.last().isolated.status,'replayed')
+ assert.equal(f.last().isolated.previous.rows[1].status,'fail')
+ assert.equal(f.last().isolated.digest,initial.digest)
+ assert.equal(f.last().isolated.extraDigest,initial.extraDigest)
+ assert.equal(s.calls.length,1)
+ assert.equal(f.last().repairRequested,true)
+ assert.equal(f.calls.filter(r=>r.mutationId).length,1)
+})
+test('未能补强时保留原断言和未检出记录，不重复计算或丢弃原证据',async t=>{
+ for(const opts of [{apply:()=>{throw Error('不应泄露')}},{apply:()=>generated},{}]){
+  const s=service(opts)
+  const f=await fixture(t,{...s,results:[pass,altered(pass),{status:'compile'}]})
+  await f.start();await f.add()
+  assert.equal(await f.submit(),null)
+  const v=f.last().isolated
+  assert.equal(v.status,'pass')
+  assert.equal(v.source,generated.source)
+  assert.equal(v.passed,1)
+  assert.equal(v.mutation.survived,1)
+  assert.equal(v.extraSource,undefined)
+  assert.ok(!JSON.stringify(v).includes('不应泄露'))
+  assert.equal(s.calls.length,1)
+ }
+})
+test('中断变异阶段后释放资源，不能转交错误、继续补强或复用旧结果',async t=>{
+ const gate=Promise.withResolvers(),entered=Promise.withResolvers(),s=service()
+ const f=await fixture(t,{...s,results:[pass,async job=>{entered.resolve();await gate.promise;return altered(pass)(job)}]})
+ await f.start();await f.add()
+ const pending=f.submit()
+ await entered.promise
+ f.round.stop()
+ gate.resolve()
+ assert.equal(await pending,null)
+ assert.equal(f.last().phase,'stopped')
+ assert.equal(s.calls.length,0)
+ assert.deepEqual(s.released,s.issued)
+})
+
+test('所有计划已执行且选取的变化均已检出，不额外请求模型',async t=>{
+ const s=service()
+ const f=await fixture(t,{...s,results:[pass,altered(failure)]})
+ await f.start();await f.add()
+ assert.equal(await f.submit(),null)
+ assert.equal(f.last().isolated.mutation.initial,1)
+ assert.equal(s.calls.length,0)
+})
+test('优先补齐未生成的原计划，不把新输入误计为原计划覆盖',async t=>{
+ const item={...baseCase,scenario:'订单金额为五十一元。'}
+ const supplement={...stronger,cases:[{...stronger.cases[0],...item,planIndex:1,supplement:false}]}
+ const s=service({apply:()=>supplement})
+ const f=await fixture(t,{...s,plan:[baseCase,item],results:[pass,altered(failure),pass]})
+ await f.start();await f.add()
+ await f.submit()
+ const v=f.last().isolated
+ assert.equal(s.calls.length,1)
+ assert.deepEqual(s.calls[0].survivors,[])
+ assert.equal(v.initial,1)
+ assert.equal(v.covered,2)
+ assert.equal(v.total,2)
+ assert.equal(v.rows[1].index,1)
+ assert.equal(v.rows[1].supplement,false)
+})
+test('初次没有可执行表达式时只允许一次补齐尝试，权限错误不重试',async t=>{
+ for(const error of ['ungrounded','permission','timeout']){
+  const s=service({apply:()=>generated})
+  const f=await fixture(t,{...s,program(){throw Object.assign(Error(),{reviewFailure:error})},results:[pass,altered(pass)]})
+  await f.start();await f.add()
+  await f.submit()
+  assert.equal(s.calls.length,error==='ungrounded'?1:0)
+  if(error==='ungrounded'){
+   assert.equal(s.calls[0].previous,null)
+   assert.equal(f.last().isolated.initial,0)
+   assert.equal(f.last().isolated.covered,1)
+   assert.equal(f.last().isolated.mutation.survived,1)
+  }else assert.equal(f.calls.length,0)
+ }
 })

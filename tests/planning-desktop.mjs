@@ -54,7 +54,7 @@ try{
  const capture=async(name,width)=>{
   if(evidence)await p.screenshot({path:path.join(evidence,name+'-'+width+'.png'),scale:'css'})
  }
- const grant=async(kind,isolated)=>{
+ const grant=async(kind,isolated,mutation=false)=>{
   await p.click('#panel [data-act=setupDefault]')
   const request=await app.evaluate(({BrowserWindow})=>new Promise(resolve=>{
    const win=BrowserWindow.getAllWindows()[0],limit=Date.now()+3000
@@ -67,6 +67,7 @@ try{
   assert.ok(request)
   assert.deepEqual(request.slice(0,3),[tree,kind,false])
   assert.equal(request[3].isolated,isolated)
+  assert.equal(request[3].mutation,mutation)
   assert.ok(request[3].independent&&request[3].planning)
  }
  await p.click('[data-act=startAuto]')
@@ -75,6 +76,7 @@ try{
   await size(width)
   const plan=p.locator('#autoPlanning')
   const isolate=p.locator('#autoIsolated')
+  const mutate=p.locator('#autoMutation')
   const select=p.locator('#autoTool')
   const inactive=async()=>assert.ok(await isolate.isDisabled()&&!await isolate.isChecked())
   await inactive()
@@ -91,10 +93,14 @@ try{
   await select.selectOption('maven')
   assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
   await isolate.check()
-  await capture('settings',width)
+  assert.ok(await mutate.isEnabled()&&!await mutate.isChecked())
   await grant('maven',true)
+  await mutate.check()
+  await capture('settings',width)
+  await grant('maven',true,true)
   await plan.uncheck()
   await inactive()
+  assert.ok(await mutate.isDisabled()&&!await mutate.isChecked())
   await plan.check()
   assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
   await isolate.check()
@@ -142,7 +148,7 @@ try{
   await select.selectOption('pytest')
  }
  await p.click('#panel [data-act=cancel]')
- await send('automatic',{phase:'ready',kind:'maven',independent:true,planning:true,isolated:true,memory:true,allowRepair:true,
+ await send('automatic',{phase:'ready',kind:'maven',independent:true,planning:true,isolated:true,mutation:true,memory:true,allowRepair:true,
   detail:'已核对所有基准',runtimeLabel:'Maven',total:12,memoryCount:1})
  await p.waitForSelector('[data-act=autoManage]')
  // Reopening a grant for Maven in a mixed project must not discard the
@@ -151,6 +157,7 @@ try{
  await p.click('#panel [data-act=changeAuto]')
  await p.waitForSelector('#autoIsolated')
  assert.equal(await p.inputValue('#autoTool'),'maven')
+ assert.ok(await p.isChecked('#autoMutation'))
  assert.ok(await p.isEnabled('#autoIsolated')&&await p.isChecked('#autoIsolated'))
  await p.click('#panel [data-act=cancel]')
  const request={text:'会员订单达到门槛时减十元。',origin:'sender',prepared:true,comparison:'same'}
@@ -223,10 +230,30 @@ try{
   await capture('isolated',width)
   assert.ok(await box.evaluate(el=>[el,...el.querySelectorAll('li,li div,pre,summary')].every(e=>e.scrollWidth<=e.clientWidth+2)))
  }
+ const challenges=[{file:'Order.java',line:4,method:'price',label:'折扣阈值',initial:'detected',hits:[1]},
+  {file:'Order.java',line:8,method:'price',label:'折扣下界',initial:'survived',after:'detected',extraHits:[1]},
+  {file:forged,line:16,method:'price',label:'等值边界',initial:'survived',after:'survived'}]
+ await send('review',{...seq,phase:'complete',isolated:{...locked,status:'pass',initial:2,total:3,covered:2,strengthened:true,
+  rows:[...rows,{...rows[0],extra:true,supplement:true}],passed:3,failed:0,detail:'独立断言已通过。',extraSource:source,extraDigest:locked.digest,
+  mutation:{phase:'done',initial:1,improved:1,survived:1,inconclusive:0,items:challenges}}})
+ const audit=p.locator('.mutationPanel')
+ await audit.waitFor()
+ assert.deepEqual(await audit.locator('li > b').allTextContents(),['首次检出','补强后检出','未检出'])
+ assert.match(await audit.innerText(),/检出 2 \/ 3/)
+ assert.match(await box.innerText(),/初次 2 项，补强新增 1 项/)
+ assert.match(await box.innerText(),/另有 1 项未生成/)
+ assert.equal(await p.locator('#unexpected-node').count(),0)
+ for(const width of [390,1230]){
+  await size(width)
+  await audit.scrollIntoViewIfNeeded()
+  await capture('mutation',width)
+  assert.ok(await audit.evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+ }
  await send('review',{...base,tag:'no-plan',phase:'writing',plan:{cases:[],reason:'未能完成规划。'}})
  await p.getByText('开发前方案未完成',{exact:true}).waitFor()
  assert.equal(await panel.count(),0)
  assert.equal(await box.count(),0)
+ assert.equal(await audit.count(),0)
  assert.deepEqual(errors,[])
  console.log('已验证按技术栈授权、独立规划与复验、前后结果、源码安全显示、两种窗口宽度及失败时不沿用旧方案。')
 }finally{

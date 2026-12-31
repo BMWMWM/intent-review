@@ -1,6 +1,7 @@
 // The model never supplies a Java file, a statement or a command. Rebuild
 // expressions from a closed grammar, checked public symbols and bounded scalar
 // literals. Only the isolated runner may compile the resulting harness.
+import {createHash} from 'node:crypto'
 import {trackedBytes,scan} from '../tracker/project.mjs'
 import {reviewFailure,writeCaseExpressions} from './reviewer.mjs'
 
@@ -9,10 +10,12 @@ const id=/^[A-Za-z][A-Za-z0-9_]{0,63}$/
 const risky=/password|secret|token|bearer|cookie|credential|(?:access|private|public|api|auth|ssh|signing|master)key|authorization|keystore|process|file|path|classloader|runtime|reflect|thread|system|environment|config|shell|command|network|socket|client|server|(?:http|jdbc|json|sql)|database|storage|binary|channel|stream|writer|reader|exec|invoke|export|import|send|delete|remove|upload|download|connectTo|prompt|ignore|instructions?|script|[a-f0-9]{24}|\d{7}/i
 const name=s=>id.test(s)&&!risky.test(s.replaceAll('_',''))
 const filePattern=/^src\/main\/java\/((?:[a-z][a-z\d_]*\/){1,14})([A-Z][A-Za-z0-9_]{0,63})\.java$/
-const methodPattern=/^(?:of|from|at|for|by|valueOf|parse|between|get|is|has|contains|covers|includes|encloses|within|overlaps|abuts|intersects|intersection|union|span|length|size|count|to|as|plus|minus|with|without|next|previous|before|after|starts|ends|last|first|add|subtract|convert|converted|multiply|multiplied|divide|divided|negated|abs|round|rounded|compare|compareTo|matches|calculate|compute|price|total|fee|amount|rate|equals|until|duration|adjust|adjusted|discount|supports|can|validate)(?:[A-Z][a-zA-Z\d_]*)?$/
-const scalar=new Set(['int','long','boolean','BigDecimal','LocalDate','LocalTime','LocalDateTime','Instant','YearMonth'])
-const builtins=new Set([...scalar,'String','CharSequence','TemporalAdjuster','Duration','Period','RoundingMode','Month','DayOfWeek','ZoneOffset'])
-const qualified=t=>['int','long','boolean'].includes(t)?t:['String','CharSequence'].includes(t)?'java.lang.'+t:
+const methodPattern=/^(?:of|from|at|for|by|valueOf|parse|between|get|is|has|contains|covers|includes|encloses|within|overlaps|abuts|intersects|intersection|union|span|length|size|count|to|as|plus|minus|with|without|next|previous|before|after|starts|ends|last|first|add|subtract|convert|converted|multiply|multiplied|divide|divided|negated|abs|round|rounded|compare|compareTo|matches|calculate|compute|price|total|fee|amount|rate|equals|until|duration|adjust|adjusted|discount|supports|can|validate|minValue|maxValue)(?:[A-Z][a-zA-Z\d_]*)?$/
+const boxed=new Set(['Integer','Long','Short','Byte','BigDecimal'])
+const scalar=new Set([...boxed,'int','long','boolean','LocalDate','LocalTime','LocalDateTime','Instant','YearMonth'])
+const builtins=new Set([...scalar,'Number','double','Locale','String','CharSequence','TemporalAdjuster','Duration','Period','RoundingMode','Month','DayOfWeek','ZoneOffset'])
+const qualified=t=>['int','long','double','boolean'].includes(t)?t:['String','CharSequence','Integer','Long','Short','Byte','Number'].includes(t)?'java.lang.'+t:
+ t==='Locale'?'java.util.Locale':
  ['BigDecimal','RoundingMode'].includes(t)?'java.math.'+t:t==='TemporalAdjuster'?'java.time.temporal.'+t:'java.time.'+t
 const javaTypes=new Map([...builtins].map(t=>[t,qualified(t)]))
 const staticMethods=[
@@ -32,6 +35,7 @@ const values=[
  {owner:'LocalDateTime',method:'toInstant',params:['ZoneOffset'],out:'Instant'}
 ]
 const constants={
+ Locale:['US','UK','CHINA','GERMANY','FRANCE','JAPAN'],
  RoundingMode:['UP','DOWN','CEILING','FLOOR','HALF_UP','HALF_DOWN','HALF_EVEN','UNNECESSARY'],
  Month:'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'.split(' '),
  DayOfWeek:'MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY'.split(' '),
@@ -42,6 +46,9 @@ const constants={
 // Java's pre-lexical Unicode escapes and text blocks, and remove literals
 // and comments before considering brace depth, fields or declarations.
 function declarations(text,owner,pkg){
+ // The isolated currency mark is data, not punctuation that can alter
+ // Java tokenization. All other Unicode escapes remain inadmissible.
+ text=text.replace(/'\\u00a4'/ig,"'¤'")
  if(/\\u+[0-9a-f]{4}|"""|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\p{Cf}]/iu.test(text))return []
  const code=text.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'/g,' ')
  if(/["']|\/\*/.test(code)||code.match(/^\s*package\s+([\w.]+)\s*;/)?.[1]!==pkg)return []
@@ -82,6 +89,8 @@ const rank=(s,task)=>{
  if(/范围|区间|起始|日期|排班|相邻|重叠|窗口|期间|截止|交接/.test(task)&&/range|interval|period|schedule|window/i.test(s))n+=6
  if(/时刻|时段|小时|分钟|秒|排班|交接/.test(task)&&/time|instant|interval|duration/i.test(s))n+=4
  if(/金额|收款|入账|币种|汇率|货币|折扣|退款/.test(task)&&/money|currency|rate|amount|discount|price/i.test(s))n+=6
+ if(/金额|数值|小数|录入|费用|限制|范围|精度|数量|整数|百分|比例|折扣|上限|下限/.test(task)&&/decimal|integer|number|amount|percent|currency|price|rate|range|quantity|count|numeric/i.test(s)&&!/checkdigit|identifier/i.test(s))n+=6
+ if(/百分|折扣|比例/.test(task)&&/percent|rate|discount/i.test(s))n+=6
  return n
 }
 function signature(m){
@@ -111,9 +120,20 @@ async function projectApi(project,state,request,signal){
   if(list.length)types.set(owner,pkg+'.'+owner)
   api.push(...list)
  }
+ // When a domain is identifiable, stay within related public types.
+ // Keep factories and their declared return/argument types together.
+ const related=new Set(files.filter(f=>f.rank>0).map(f=>f.owner))
+ const focus=files.length>20&&api.some(m=>related.has(m.owner)&&
+  (scalar.has(m.out)||types.has(m.out)&&!builtins.has(m.out)))
+ for(let i=0;i<2;i++){
+  for(const m of api.filter(m=>related.has(m.owner))){
+   for(const t of [m.out,...m.params])if(!builtins.has(t))related.add(t)
+  }
+ }
  const selected=[]
  const counts=new Map()
  for(const m of api){
+  if(focus&&!related.has(m.owner))continue
   if(!types.has(m.out)||!m.params.every(t=>types.has(t))||(counts.get(m.owner)||0)>=46)continue
   const header=signature(m)
   if(header.length>220||used+header.length+4>14400||selected.length>=214)continue
@@ -135,7 +155,11 @@ function date(s){
 const time=/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/
 const timestamp=s=>date(s.slice(0,10))&&s[10]==='T'&&time.test(s.slice(11))
 const period=s=>/^P(?=\d)(?:\d{1,3}Y)?(?:\d{1,3}M)?(?:\d{1,3}W)?(?:\d{1,3}D)?$/.test(s)
+// Literal data is limited to short synthetic scalar values. Do not
+// admit arbitrary format strings, expressions, paths or escape sequences.
+const formattedNumber=/^[+-]?[$€£¥]?(?:\d{1,6}|\d{1,3}(?:[.,]\d{3}){1,2})(?:[.,]\d{1,6})?(?:%|[A-Za-z])?$/
 function validLiteral(s){
+ if(s===''||formattedNumber.test(s)&&s.replace(/\D/g,'').length<=8)return true
  if(numberPattern.test(s)||/^[A-Z]{3}(?: -?\d{1,6}(?:\.\d{1,6})?)?$/.test(s)||time.test(s))return true
  const pair=s.split('/')
  if(pair.length>2||s.length>52)return false
@@ -143,6 +167,8 @@ function validLiteral(s){
 }
 function validScalar(s,type){
  if(typeof s!=='string'||s.length>36)return false
+ if(boxed.has(type)&&['null','present'].includes(s))return true
+ if(boxed.has(type)&&type!=='BigDecimal')return /^-?(?:0|[1-9]\d{0,5})$/.test(s)
  if(type==='boolean')return /^(?:true|false)$/.test(s)
  if(type==='int'||type==='long')return /^-?(?:0|[1-9]\d{0,5})$/.test(s)
  if(type==='BigDecimal')return numberPattern.test(s)
@@ -153,14 +179,16 @@ function validScalar(s,type){
  return type==='LocalDateTime'&&timestamp(s)
 }
 function compatible(want,have){
- return want===have||want==='long'&&have==='int'||want==='CharSequence'&&have==='String'
+ return want===have||want==='long'&&have==='int'||want==='CharSequence'&&have==='String'||
+  want==='double'&&['int','long','Integer','Long'].includes(have)||want==='Number'&&boxed.has(have)||
+  want==='int'&&have==='Integer'||want==='Integer'&&have==='int'||want==='Long'&&have==='long'
 }
 // Recursive descent over calls, named constants and literals only. Never
 // splice a model-supplied token into Java as a type, member or operator.
 function expression(input,{types,selected}){
- if(typeof input!=='string'||input.length>900||!/^[A-Za-z0-9_ .:,()"+\/-]+$/.test(input))reject()
+ if(typeof input!=='string'||input.length>900||!/^[A-Za-z0-9_ .:,()"%$€£¥+\/-]+$/.test(input))reject()
  const tokens=[]
- const lex=/\s+|"[A-Za-z0-9. :/+-]{1,52}"|[A-Za-z][A-Za-z0-9_]{0,63}|-?\d{1,6}[Ll]?|[.,()]/y
+ const lex=/\s+|"[A-Za-z0-9., :/%$€£¥+-]{0,52}"|[A-Za-z][A-Za-z0-9_]{0,63}|-?\d{1,6}\.\d{1,8}[Dd]?|-?\d{1,6}[Ll]?|[.,()]/y
  for(let i=0;i<input.length;){
   lex.lastIndex=i
   const found=lex.exec(input)
@@ -180,6 +208,11 @@ function expression(input,{types,selected}){
    return {type:'String',code:first,atoms:[first.slice(1,-1)]}
   }
   if(/^-?\d/.test(first)){
+   if(first.includes('.')){
+    const v=first.replace(/[dD]$/,'')
+    if(!numberPattern.test(v))reject()
+    return {type:'double',code:v,atoms:[v]}
+   }
    const v=first.replace(/[lL]$/,'')
    if(!/^-?(?:0|[1-9]\d{0,5})$/.test(v))reject()
    return {type:v===first?'int':'long',code:v+(v===first?'':'L'),atoms:[v]}
@@ -193,7 +226,7 @@ function expression(input,{types,selected}){
    return {type:'BigDecimal',code:'new java.math.BigDecimal('+arg.code+')',atoms:arg.atoms}
   }
   if(!types.has(first)||['int','long','boolean','String','CharSequence'].includes(first))reject()
-  let type=first,code=types.get(first),isType=true,projectCalls=0,method='',atoms=[]
+  let type=first,code=types.get(first),isType=true,projectCalls=0,method='',atoms=[],lastArgs=[]
   for(let length=0;tokens[pos]==='.';length++){
    if(length>=10)reject()
    pos++
@@ -221,14 +254,14 @@ function expression(input,{types,selected}){
    const call=choices[0]
    if(selected.includes(call)&&!field)projectCalls++
    projectCalls+=args.reduce((n,arg)=>n+(arg.projectCalls||0),0)
-   method=call.method
+   method=call.method;lastArgs=args
    code+='.'+method+(field?'':'('+args.map(arg=>arg.code).join(', ')+')')
    atoms.push(...args.flatMap(arg=>arg.atoms))
    type=call.out
    isType=false
   }
   if(isType)reject()
-  return {type,code,atoms,projectCalls,method}
+  return {type,code,atoms,projectCalls,method,lastArgs}
  }
  const result=build()
  if(pos!==tokens.length||!result.projectCalls||!scalar.has(result.type))reject()
@@ -249,6 +282,14 @@ function normalized(text){
   .replace(/[零一二两三四五六七八九十]+(?=(?:个)?(?:天|周|月|年|人|次|元|分|日|星期|礼拜))/g,countWord)
 }
 function polarity(method,text){
+ const accept='落在有效范围|在允许范围内|在有效范围内|合格|有效值|接收|可用|合法|有效|通过|成功|接受|允许|可以录入|可以入库|可入库|可录入|符合|在范围内|满足|范围之内|区间内|通过校验|可提交'
+ if(['isInRange','minValue','maxValue','isValid','validate'].includes(method)){
+  if(/不确定|是否|可能|不必|未必|不得不|不能不|不是不|不一定|未说明|视情况|不要求|不拒绝/.test(text))return null
+  const negative=/不(?:应|能|该|可|予|被|得|再|在|会|允许|应当|应该){0,3}(?:合法|有效|接受|入库|录入|提交|通过|成功|允许|范围内|区间内|符合|满足|计入)|拒绝|未通过|无效|非法|超出范围|不在范围|范围外|区间外|校验失败|校验不通过|为空|返回空/.test(text)
+  const positive=new RegExp(accept).test(text.replace(/不[^,，。、;；]{0,16}|未通过|无效|非法/g,''))
+  if(negative&&positive)return null
+  return negative?'false':positive?'true':null
+ }
  const words={
   contains:'包含|包括|落在|属于|覆盖|命中|计入|纳入|在班|在岗|在内|排班日|生效|上班|值班|出勤|工作日',
   encloses:'包含|包住|覆盖',overlaps:'重叠|重合|交集|相交|冲突|重复(?:值班|排班|出勤)',
@@ -272,8 +313,11 @@ function anchored(result,assertion,item){
  if(!validScalar(assertion,result.type))return false
  const text=normalized(item.expected)
  if(result.type==='boolean')return polarity(result.method,text)===assertion
+ if(['null','present'].includes(assertion))return boxed.has(result.type)&&result.method==='validate'&&
+  polarity(result.method,text)===(assertion==='null'?'false':'true')
+ if(result.method==='validate'&&polarity(result.method,text)==='false')return false
  if(/不(?:应|等于|是|可能|超过|足|少于|低于|高于|到|会|能)|未达到|不确定|大于|小于|至少|最多|可能|至多|约为|多于|少于/.test(text))return false
- if(['int','long','BigDecimal'].includes(result.type)){
+ if(boxed.has(result.type)||['int','long'].includes(result.type)){
   const numbers=text.replace(/\d{4}-\d\d-\d\d/g,'').match(/-?\d+(?:\.\d+)?/g)||[]
   return numbers.length>0&&numbers.every(s=>s===assertion)
  }
@@ -339,8 +383,62 @@ function dateInputs(item,result,scenario){
  if(given.length===3&&dates.length===4&&dates[1]===dates[2]&&/交接|接班|衔接|相邻/.test(scenario))given.splice(1,0,given[1])
  return dates.length===given.length&&dates.every((d,i)=>d===given[i])
 }
+function scalarInput(s){
+ const currency=s.match(/[$€£¥]/)?.[0]
+ return {currency,number:s.replace(/[,$€£¥%]/g,'')}
+}
+function scalarMatches(scenario,token){
+ if(token==='')return /空字符串|空文本|空白|未填/.test(scenario)
+ const {currency,number}=scalarInput(token)
+ if(currency&&!scenario.includes(currency))return false
+ if(!currency&&/[$€£¥]\d/.test(scenario))return false
+ if(currency&&/不带(?:货币|美元|欧元|英镑)?符号|省略(?:货币|美元|欧元|英镑)?符号/.test(scenario))return false
+ if(token.endsWith('%')&&!scenario.includes('%')&&!/带百分号|含百分号/.test(scenario))return false
+ if(token.endsWith('%')&&/无百分号|不带百分号|没有百分号|省略百分号/.test(scenario))return false
+ if(!token.endsWith('%')&&!/无百分号|不带百分号|没有百分号|省略百分号|未带百分号/.test(scenario)&&
+    /[\d.]%/.test(scenario)&&!/[，,。]\s*\d+\b(?!%)/.test(scenario))return false
+ const plain=scenario.replace(/[$€£¥]/g,'').replace(/(\d),(?=\d{3}(?:\D|$))/g,'$1')
+ if(token.includes(',')&&!scenario.includes(token))return false
+ if(/[a-z]$/i.test(number))return scenario.includes(token)
+ return (plain.match(/[+-]?\d+(?:\.\d+)?/g)||[]).some(x=>Number(x)===Number(number))
+}
+function rangeArgs(result,scenario){
+ const args=result.lastArgs
+ const count=result.method==='isInRange'?3:2
+ if(!args||args.length!==count)return false
+ if(args.some((a,i)=>i>0&&(a.atoms.length!==1||!numberPattern.test(a.atoms[0]))))return false
+ const lower=result.method==='maxValue'?null:args[1].atoms[0]
+ const upper=result.method==='minValue'?null:args.at(-1).atoms[0]
+ if(lower!==null&&upper!==null&&Number(lower)>Number(upper))return false
+ const bounds=scenario.match(/(-?\d+(?:\.\d+)?)\s*(?:到|至|~|～|—)\s*(-?\d+(?:\.\d+)?)/)
+ if(bounds&&((lower!==null&&Number(bounds[1])!==Number(lower))||(upper!==null&&Number(bounds[2])!==Number(upper))))return false
+ for(const [value,pattern] of [[lower,/(?:下限|最低|最小值)(?:为|是|设为)?\s*(-?\d+(?:\.\d+)?)/],
+  [upper,/(?:上限|最高|最大值)(?:为|是|设为)?\s*(-?\d+(?:\.\d+)?)/]]){
+  const label=scenario.match(pattern)
+  if(value!==null&&label&&Number(label[1])!==Number(value))return false
+ }
+ const values=scenario.replace(/(\d),(?=\d{3}\b)/g,'$1').match(/-?\d+(?:\.\d+)?/g)?.map(Number)||[]
+ if(count===3&&Number(lower)===Number(upper)&&/上下限(?:相同|都|均)|上限和下限(?:相同|都|均)|最低值和最高值(?:相同|都|均)/.test(scenario))
+  values.push(Number(upper))
+ for(const arg of args.flatMap(a=>a.atoms)){
+  const required=Number(scalarInput(arg).number),i=values.indexOf(required)
+  if(i===-1)return false
+  values.splice(i,1)
+ }
+ return true
+}
 function groundedInput(item,result){
- const scenario=normalized(item.scenario)
+ const scenario=normalized(item.scenario).replaceAll('−','-')
+ if(result.lastArgs&&['isInRange','minValue','maxValue'].includes(result.method)&&!rangeArgs(result,scenario))return false
+ if(/\.validate\(|\.isValid\(/.test(result.code)&&!result.atoms.some(a=>date(a))){
+  if(!result.atoms.length||!scalarMatches(scenario,result.atoms[0]))return false
+  if(result.atoms.slice(1).some(a=>!numberPattern.test(a)))return false
+  const regions=[['US',/美国|美式|美元|美区/],['UK',/英国|英式|英镑/],['CHINA',/中国|中式|人民币/],
+   ['GERMANY',/德国|德式/],['FRANCE',/法国|法式/],['JAPAN',/日本|日式|日元/]]
+  const described=regions.filter(([,re])=>re.test(item.scenario))
+  if(described.length&&!described.some(([key])=>result.code.includes('java.util.Locale.'+key)))return false
+  return true
+ }
  if(!dateInputs(item,result,scenario))return false
  const amounts=(scenario.match(/-?\d+(?:\.\d+)?/g)||[]).map(Number)
  if(!/\d{4}-\d\d-\d\d/.test(scenario)&&result.atoms.some(a=>numberPattern.test(a)&&!amounts.includes(Number(a))))return false
@@ -349,13 +447,14 @@ function groundedInput(item,result){
 function safeFeedback(item,result,request){
  if(!item.feedback||/冲突待定|可能|尚未|不明确|未说明|视情况|如果允许/.test(item.expected))return ''
  if(item.prior&&/改为|更改|取代|替换|不再|取消原|以本次|作废|废弃/.test(request.text))return ''
- const feedback=item.scenario+' 预期为'+item.expected
+ const feedback=(item.scenario+' 预期为'+item.expected).replace(/\$(?=\d)/g,'美元')
  return feedback.length<=300?feedback:''
 }
 function render(rows){
  const className='IntentAcceptanceProbe'
- const lines=rows.map(({result,assertion},i)=>{
-  const value=result.type==='BigDecimal'?'value.toPlainString()':'java.lang.String.valueOf(value)'
+ const lines=rows.map(({result,assertion,ignoreScale},i)=>{
+  const value=boxed.has(result.type)&&['null','present'].includes(assertion)?'value == null ? "null" : "present"':
+   result.type==='BigDecimal'?'value == null ? "null" : value.'+(ignoreScale?'stripTrailingZeros().':'')+'toPlainString()':'java.lang.String.valueOf(value)'
   return [
    '    try {',
    '      '+qualified(result.type)+' value = '+result.code+';',
@@ -394,29 +493,62 @@ async function current(project,state,signal){
   Object.entries(fresh.files).some(([file,digest])=>state.files[file]!==digest))throw reviewFailure('permission')
 }
 
-export async function authorCases({executable,request,plan,project,state,signal,timeoutMs=75000}){
+const expressionHash=code=>createHash('sha256').update(code).digest('hex')
+function previousSet(previous,plan){
+ const hashes=new Set(),covered=[]
+ if(previous!=null){
+  if(typeof previous.source!=='string'||previous.source.length>65536||
+    !Array.isArray(previous.cases)||previous.cases.length<1||previous.cases.length>5)reject()
+  const expressions=Array.from(previous.source.matchAll(/^ +[\w.]+ value = ([^;\n]+);$/gm),m=>m[1])
+  if(expressions.length!==previous.cases.length)reject()
+  for(const [i,row] of previous.cases.entries()){
+   const index=row?.planIndex
+   const token=expressionHash(expressions[i])
+   if(!Number.isInteger(index)||!plan[index]||row.supplement||
+     row.scenario!==plan[index].scenario||row.expected!==plan[index].expected||
+     row.expressionHash!==token||hashes.has(token))reject()
+   hashes.add(token);covered.push(index+1)
+  }
+ }
+ return {hashes,covered}
+}
+async function generate({executable,request,plan,project,state,signal,timeoutMs=75000,previous,survivors},strengthening){
  if(!state?.complete||!state.files||state.worktree!==project?.worktree||!state.files['pom.xml']||
-    !request?.text||typeof request.text!=='string')throw reviewFailure('permission')
+    !request?.text||typeof request.text!=='string'||!Array.isArray(plan))throw reviewFailure('permission')
  const input={origin:request.origin,comparison:request.comparison,text:request.text}
+ const {hashes,covered}=previousSet(strengthening?previous:null,plan)
+ const strength=strengthening?{covered,survivors:previous?survivors:[]}:null
  await current(project,state,signal)
  const api=await projectApi(project,state,input,signal)
  await current(project,state,signal)
- const {rows,approved,seconds}=await writeCaseExpressions({executable,request:input,plan,
+ const {rows,approved,seconds}=await writeCaseExpressions({executable,request:input,plan,strength,
   signatures:api.selected.map(signature),signal,timeoutMs})
  const accepted=[]
- for(const item of approved){
-  const supplied=rows.filter(r=>r?.index===item.index)
-  if(supplied.length!==1||Object.keys(supplied[0]).length!==3)continue
-  const {expression:raw,expected:assertion}=supplied[0]
+ for(const original of approved){
+  const supplied=rows.filter(r=>r?.index===original.index)
+  if(supplied.length!==1||!strengthening&&Object.keys(supplied[0]).length!==3)continue
+  const {expression:raw,expected:assertion,item=original,supplement=false}=supplied[0]
+  if(!strengthening&&item!==original)continue
   try{
    const result=expression(raw,api)
-   if(!anchored(result,assertion,item)||!groundedInput(item,result))continue
+   const fingerprint=expressionHash(result.code)
+   if(hashes.has(fingerprint)||!anchored(result,assertion,item)||!groundedInput(item,result))continue
+   // A new, inferred expectation illuminates a gap but cannot independently
+   // authorize a change to business code. Keep the original evidence intact.
+   const feedback=supplement?'':safeFeedback(item,result,input)
+   // An ordinary amount comparison should not report 0.30 versus 0.3
+   // as a failure. Keep scale strict when the requirement calls it out.
+   const ignoreScale=result.type==='BigDecimal'&&numberPattern.test(assertion)&&
+    !/精度|小数位|位小数|补零|尾零|末尾零|保留.*位/.test(input.text+item.expected)
+   const target=ignoreScale?assertion.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace(/^-0$/,'0'):assertion
    accepted.push({planIndex:item.index-1,scenario:item.scenario,expected:item.expected,
-    type:result.type,assertion,feedback:safeFeedback(item,result,input),result})
+    expressionHash:fingerprint,supplement,type:result.type,assertion:target,ignoreScale,feedback,result})
   }catch(error){if(error?.reviewFailure!=='safety')throw error}
  }
  // Do not accept duplicate probes with conflicting or duplicated oracles.
- const unique=accepted.filter(item=>accepted.filter(v=>v.result.code===item.result.code).length===1)
+ const unique=accepted.filter(item=>accepted.filter(v=>v.expressionHash===item.expressionHash).length===1)
  if(!unique.length)throw reviewFailure('ungrounded')
  return {...render(unique),cases:unique.map(({result,...row})=>row),seconds}
 }
+export const authorCases=input=>generate(input,false)
+export const strengthenCases=input=>generate(input,true)

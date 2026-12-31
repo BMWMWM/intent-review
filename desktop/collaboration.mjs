@@ -176,7 +176,8 @@ ${marker}`
  let descriptions=new Map(),nudge=false,opinion=null,impacted=[],initialCount=0
  const cancellation=new AbortController()
  const isolation=automatic&&planBefore&&independentTest?isolatedAudit({...independentTest,
-  signal:cancellation.signal,valid:()=>active()}):null
+  signal:cancellation.signal,valid:()=>active(),
+  progress:detail=>{if(active())inform('mutating',detail)}}):null
  const confirmed=()=>request?.origin==='direct'||request?.origin==='sender'&&request.comparison==='same'
  const canonical=text=>text.replace(/\r\n/g,'\n').trim()
  const norm=name=>name.replace(/\(\)$/,'')
@@ -314,7 +315,11 @@ ${marker}`
  async function runIndependent(receipt,retest){
   if(!canIsolate())return
   inform('isolating',retest?'正在用原独立测试和相同依赖隔离复验。':'正在隔离目录中编译并执行独立断言。')
-  const result=await isolation.measure(receipt,retest)
+  // Stay within the Codex Stop deadline, reserving time for the final
+  // guard and independent review. A slow build must not force a retry.
+  const buildAge=Date.now()-Date.parse(receipt.startedAt)
+  const room=Number.isFinite(buildAge)?Math.max(0,192000-Math.max(buildAge,0)):131000
+  const result=await isolation.measure(receipt,retest,room)
   guard()
   if((await snapshot()).snapshot!==receipt.snapshot)throw Error('隔离测试期间工程已变化，未使用旧结论。')
   return result

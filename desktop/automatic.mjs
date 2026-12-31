@@ -12,6 +12,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const history=[],rules=[]
  planning=planning===true&&independent===true&&source==='codex'&&typeof planner==='function'
  const isolated=!!(isolation&&planning&&checked.kind==='maven')
+ const mutation=!!(isolated&&isolation.mutation)
  let probe=null
  persistComparison=persistComparison===true&&source==='codex'&&(independent||memory)
  let memoryNotice='',compare=persistComparison,editing=false
@@ -57,7 +58,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,planning,isolated,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,planning,isolated,mutation,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -96,9 +97,9 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    if(!alive()||id!==serial)return
   }
   latest=receipt
-  const invoke=async (input,model,forTest=false)=>{
+  const invoke=async (input,model,forTest=false,forMutation=false)=>{
    if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
-   const executable=await store.reviewer(checked,forTest).catch(()=>null)
+   const executable=await store.reviewer(checked,forTest,forMutation).catch(()=>null)
    if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
    const current=await refresh()
    if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw reviewFailure('permission')
@@ -106,13 +107,23 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }
   const consult=independent?input=>invoke(input,reviewer):null
   const planBefore=planning?input=>invoke(input,planner):null
+  const authorize=async(signal,mutating)=>{
+   if(!alive()||signal.aborted||id!==serial||!await checkConnection()||!await store.reviewer(checked,true,mutating)||
+      !alive()||signal.aborted||id!==serial)throw Error()
+  }
   const independentTest=isolated?{
+   mutation:mutation?{
+    strengthen:input=>invoke(input,isolation.mutation.strengthen,true,true),
+    candidates:async input=>{
+     await authorize(input.signal,true)
+     return isolation.mutation.candidates(input)
+    },
+    release:isolation.mutation.release
+   }:null,
    write:input=>invoke(input,isolation.author,true),parse:isolation.parse,
    async execute({receipt,signal,...job}){
-    const check=async()=>{
-     if(!alive()||signal.aborted||id!==serial||!await checkConnection()||!await store.reviewer(checked,true)||
-       !alive()||signal.aborted||id!==serial)throw Error()
-    }
+    if(job.mutationId&&!mutation)throw Error()
+    const check=()=>authorize(signal,mutation)
     await check()
     const inputs=await isolatedEnvironment(checked,receipt)
     await check()

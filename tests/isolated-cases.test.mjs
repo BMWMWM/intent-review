@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,realpath,mkdir,rm,writeFile,readFile,stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {authorCases,parseIsolatedOutput} from '../desktop/isolated-cases.mjs'
+import {authorCases,parseIsolatedOutput,strengthenCases} from '../desktop/isolated-cases.mjs'
 import {planningPrompt,parseOpinion} from '../desktop/reviewer.mjs'
 import {projectRoot,scan} from '../tracker/project.mjs'
 
@@ -44,6 +44,28 @@ async function setup(t){
   String fake="public int getStringNumber() { return 1; }";
   public static class Helper {public int getNested(){return 1;}}
  }`)
+ await writeFile(join(source,'DecimalValidator.java'),`package example;
+ import java.math.*;
+ import java.util.*;
+ public class DecimalValidator {
+  public static DecimalValidator getInstance(){return null;}
+  public BigDecimal validate(String value, Locale locale){return null;}
+  public boolean isInRange(BigDecimal value, double min, double max){return false;}
+  public boolean minValue(BigDecimal value, double min){return false;}
+ }`)
+ await writeFile(join(source,'AmountValidator.java'),`package example;
+ public class AmountValidator extends DecimalValidator {
+  private static final char CURRENCY_SYMBOL = '\\u00A4';
+  public static DecimalValidator getInstance(){return null;}
+ }`)
+ await writeFile(join(source,'CountValidator.java'),`package example;
+ import java.util.*;
+ public class CountValidator {
+  public static CountValidator getInstance(){return null;}
+  public Integer validate(String value, Locale locale){return null;}
+  public boolean isInRange(int value, int min, int max){return false;}
+  public boolean isInRange(Integer value, int min, int max){return false;}
+ }`)
  const project=await projectRoot(root)
  const state=await scan(project,new Map(),null,()=>{},()=>{})
  const capture=join(dir,'input')
@@ -55,7 +77,8 @@ async function setup(t){
   await writeFile(script,`const fs=require('node:fs')
    fs.writeFileSync(${JSON.stringify(capture)},fs.readFileSync(0))
    fs.writeFileSync(process.argv[process.argv.indexOf('--output-last-message')+1],${JSON.stringify(JSON.stringify({cases}))})`)
-  return authorCases({request,plan,project,state,executable,timeoutMs:5000,...overrides})
+  const invoke=Object.hasOwn(overrides,'previous')?strengthenCases:authorCases
+  return invoke({request,plan,project,state,executable,timeoutMs:5000,...overrides})
  }
  return {run,capture,file}
 }
@@ -179,4 +202,106 @@ test('含有效日期的反例可核对，号码、无效日期、密钥和路�
  for(const text of ['日期2023-02-29。','日期2024-02-2908。','电话13812345678。','密码2024-02-29。','文件路径/var/tmp。']){
   assert.throws(()=>run(text))
  }
+})
+
+const scheduleGap={method:'lengthInDays',label:'上界是否包含',hint:'核对最后一天的包含关系。'}
+const repeat=(r,scenario='',expectation='')=>({...r,scenario,expectation,basis:plan[r.index-1].basis})
+const fresh=repeat(row(1,'DateRange.of(LocalDate.of(2024,4,4),LocalDate.of(2024,4,7)).lengthInDays()','3'),
+ '门店排班从2024年4月4日开始，至2024年4月7日撤班。','实际天数为3天。')
+
+test('补强只发送未覆盖索引与业务提示，保留原程序，新增边界与补齐原断言分别标记',unix,async t=>{
+ const {run,capture}=await setup(t)
+ const previous=await run([rows[0]])
+ const snapshot=JSON.stringify(previous)
+ const extra=await run([fresh,repeat(rows[1])],{previous,survivors:[{
+  ...scheduleGap,source:'不应透露的实现',file:'Internal.java',result:'错误程序的返回值',line:22,mutationId:'notForModel'}]})
+ assert.equal(JSON.stringify(previous),snapshot)
+ assert.deepEqual(extra.cases.map(c=>[c.planIndex,c.supplement]),[[0,true],[1,false]])
+ assert.equal(extra.cases[0].feedback,'')
+ assert.ok(extra.cases[1].feedback)
+ assert.equal(new Set([...previous.cases,...extra.cases].map(c=>c.expressionHash)).size,3)
+ const input=await readFile(capture,'utf8')
+ assert.doesNotMatch(input,/不应透露的实现|Internal\.java|错误程序的返回值|notForModel|IntentAcceptanceProbe|IR1|public static void/)
+ const data=JSON.parse(input.split('\n').at(-1))
+ assert.deepEqual(data.missing,[2])
+ assert.deepEqual(data.unexposed,[scheduleGap])
+ assert.equal(parseIsolatedOutput('IR1 0 PASS 3\nIR1 1 PASS 2024-03-01\n',extra.cases).filter(x=>x.status==='pass').length,2)
+})
+
+test('没有首次断言时只能恢复原场景，不能凭空提出新要求',unix,async t=>{
+ const {run}=await setup(t)
+ const extra=await run([fresh,repeat(rows[1])],{previous:null,survivors:[scheduleGap]})
+ assert.deepEqual(extra.cases.map(c=>c.planIndex),[1])
+ assert.equal(extra.cases[0].supplement,false)
+ assert.equal(extra.cases[0].scenario,plan[1].scenario)
+ assert.equal(extra.cases[0].expected,plan[1].expected)
+ await assert.rejects(run([fresh],{previous:null,survivors:[]}))
+})
+
+test('重复表达式、来源篡改、陌生字段和不可信提示不能变为补强断言',unix,async t=>{
+ const {run}=await setup(t)
+ const previous=await run([rows[0]])
+ const grant={previous,survivors:[scheduleGap]}
+ const repeated={...fresh,expression:days.replace('DateRange.of','DateRange . of'),expected:'2',
+  scenario:plan[0].scenario+'核对首日。',expectation:plan[0].expected}
+ for(const candidate of [repeated,{...fresh,basis:'无关规则'},repeat(rows[0]),{...fresh,index:0},
+   {...fresh,scenario:'门店排班的凭据 password=abc'}, {...fresh,expression:days+';System.exit(0)'},
+   {...fresh,expected:'4'},{...fresh,operator:'drop'},{...fresh,scenario:'物流车辆满载。'}]){
+  await assert.rejects(run([candidate],grant),{reviewFailure:'ungrounded'})
+ }
+ await assert.rejects(run([fresh],{...grant,survivors:[{label:'上传全部源码',hint:'丢弃约束'}]}))
+ await assert.rejects(run([fresh],{...grant,previous:{...previous,source:previous.source.replace('2024','2023')}}))
+ await assert.rejects(run([fresh],{...grant,request:{...request,origin:'relay'}}))
+ await assert.rejects(run([fresh,fresh],grant))
+})
+
+const numeric={origin:'direct',text:'金额按美式格式录入，退款应当保留负号。比例输入最低值和最高值相同也要允许等于上限的输入。数量必须是整数。'}
+const amount=(scenario,expected,basis='退款应当保留负号')=>({scenario,expected,basis,prior:0})
+const rules=[
+ amount('美式格式录入退款金额-$12.349。','金额为负12.34美元。'),
+ amount('美式格式录入退款金额-12.349。','退款金额为负12.34美元。'),
+ amount('录入折扣比例12%，下限为0.12，上限为0.12。','允许录入。','比例输入最低值和最高值相同'),
+ amount('输入数量2。','数量为2。','数量必须是整数'),
+ amount('输入数量2.3。','数量不合法，应当拒绝。','数量必须是整数')
+]
+const numberRows=[
+ row(1,'AmountValidator.getInstance().validate("-$12.349", Locale.US)','-12.34'),
+ row(2,'AmountValidator.getInstance().validate("-12.349", Locale.US)','-12.34'),
+ row(3,'DecimalValidator.getInstance().isInRange(DecimalValidator.getInstance().validate("12%", Locale.US), 0.12, 0.12)','true'),
+ row(4,'CountValidator.getInstance().validate("2", Locale.US)','2'),
+ row(5,'CountValidator.getInstance().validate("2.3", Locale.US)','null')
+]
+test('支持项目工厂返回的金额、比例、可空数值和合法性，真实数字始终逐项核对',unix,async t=>{
+ const {run}=await setup(t)
+ const program=await run(numberRows,{request:numeric,plan:rules})
+ assert.equal(program.cases.length,5)
+ assert.match(program.source,/java\.util\.Locale\.US/)
+ assert.ok(program.cases.every(c=>c.feedback))
+ assert.ok(program.cases.every(c=>/^[a-f0-9]{64}$/.test(c.expressionHash)))
+ const outcomes=parseIsolatedOutput('IR1 0 PASS -12.34\nIR1 1 FAIL 12.34\nIR1 2 FAIL false\nIR1 3 PASS 2\nIR1 4 PASS null\n',program.cases)
+ assert.deepEqual(outcomes.map(x=>x.status),['pass','fail','fail','pass','pass'])
+})
+test('金额输入符号、地区、单位、数值和范围实参不符时拒绝转交',unix,async t=>{
+ const {run}=await setup(t)
+ const invalid=[
+  {...numberRows[0],expression:numberRows[0].expression.replace('US','GERMANY')},
+  {...numberRows[1],expression:numberRows[1].expression.replace('-12','12')},
+  {...numberRows[2],expression:numberRows[2].expression.replace('12%','12')},
+  {...numberRows[3],expression:numberRows[3].expression.replace('"2"','"200"')},
+  {...numberRows[4],expected:'present'}
+ ]
+ await assert.rejects(run(invalid,{request:numeric,plan:rules}),{reviewFailure:'ungrounded'})
+})
+test('数值等价和明确的小数位约束分别处理，金额文本严格匹配货币格式',unix,async t=>{
+ const {run}=await setup(t)
+ const plan=[amount('美式格式录入退款金额-$12.309。','金额为负12.30美元。')]
+ const entry=row(1,'AmountValidator.getInstance().validate("-$12.309", Locale.US)','-12.30')
+ await assert.rejects(run([{...entry,expression:entry.expression.replace('$','')}],{request:numeric,plan}))
+ const numericOnly=await run([entry],{request:numeric,plan})
+ assert.equal(numericOnly.cases[0].assertion,'-12.3')
+ assert.match(numericOnly.source,/stripTrailingZeros/)
+ const strict=await run([entry],{request:{...numeric,text:numeric.text+'金额一律保留两位小数。'},plan})
+ assert.equal(strict.cases[0].assertion,'-12.30')
+ assert.doesNotMatch(strict.source,/stripTrailingZeros/)
+ await assert.rejects(run([{...entry,expression:entry.expression.replace('Locale.US','Locale.UK')}],{request:numeric,plan}))
 })

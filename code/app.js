@@ -594,7 +594,7 @@ function autoBar(){
  <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
 }
 function memoryLabel(a){
- const lines=[a.isolated?'独立隔离测试已开启':'',a.planning?'开发前独立规划已开启':'',a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.persistComparison?'跨会话自动恢复已开启':'',a.memoryNotice].filter(Boolean)
+ const lines=[a.mutation?'变异测试与自动补强已开启':'',a.isolated?'独立隔离测试已开启':'',a.planning?'开发前独立规划已开启':'',a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.persistComparison?'跨会话自动恢复已开启':'',a.memoryNotice].filter(Boolean)
  return lines.length?`<small>${safe(lines.join(' · '))}</small>`:''
 }
 async function showMemories(){
@@ -757,6 +757,7 @@ async function setupAuto(change=false){
  <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　开发后审查一次，临时连接失败可在时限内重连一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
  <label class="checkline"><input id="autoPlanning" type="checkbox" disabled><span><b>开发前独立规划</b>　需先开启独立审查。每轮额外调用一次 Codex，以原文和可核对的历史规则拟定场景，不提前提示开发会话。提交时可能等待约一分钟。开启跨会话恢复后，也允许接入的发送工具提前提交本轮原文。</span></label>
  <label class="checkline"><input id="autoIsolated" type="checkbox" disabled><span><b>独立隔离测试</b>　仅限 Mac 上的单模块 Maven 工程。开启开发前规划后，额外调用 Codex 根据项目公开接口编写独立断言。系统沙箱内编译运行，不把测试写入工程。允许修复时，复现的失败会反馈给原会话。</span></label>
+ <label class="checkline"><input id="autoMutation" type="checkbox" disabled><span><b>变异测试与自动补强</b>　需先开启独立隔离测试。每轮在临时副本核对最多 3 处单点变化。漏检或缺少断言时，最多额外调用一次 Codex 补强并重测。不会根据人为改动请求修复。</span></label>
  <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务规则库</b>　在本机保存最多 100 条规则、关联用例名、时间和最近 5 版历史。可手动维护。关闭后重新授权将清空本项目规则库。</span></label>
  <label class="checkline"><input id="autoPersistComparison" type="checkbox" disabled><span><b>跨会话自动恢复</b>　需先开启独立审查或规则库。重启后仍允许转交工具用本轮指纹唤醒助手，核对本项目的会话引文。不会读取历史消息。</span></label>
  <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
@@ -768,6 +769,7 @@ async function setupAuto(change=false){
   $('#autoMemory').checked=!!projectMode.memory
   $('#autoPlanning').checked=!!projectMode.planning
   $('#autoIsolated').checked=!!projectMode.isolated
+  $('#autoMutation').checked=!!projectMode.mutation
   $('#autoPersistComparison').checked=!!projectMode.persistComparison
  }
  const updateComparison=()=>{
@@ -777,11 +779,14 @@ async function setupAuto(change=false){
   const isolate=$('#autoIsolated')
   isolate.disabled=!plan.checked||($('#autoTool')?.value||choices[0])!=='maven'
   if(isolate.disabled)isolate.checked=false
+  const mutation=$('#autoMutation')
+  mutation.disabled=!isolate.checked
+  if(mutation.disabled)mutation.checked=false
   const option=$('#autoPersistComparison')
   option.disabled=!$('#autoIndependent').checked&&!$('#autoMemory').checked
   if(option.disabled)option.checked=false
  }
- $('#autoPlanning').onchange=$('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
+ $('#autoIsolated').onchange=$('#autoPlanning').onchange=$('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
  updateComparison()
  const kind=()=>$('#autoTool')?.value||choices[0]
  const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
@@ -793,6 +798,7 @@ async function setupAuto(change=false){
   const repair=$('#autoRepair').checked,k=kind(),independent=$('#autoIndependent').checked,memory=$('#autoMemory').checked
   const planning=independent&&$('#autoPlanning').checked
   const isolated=planning&&k==='maven'&&$('#autoIsolated').checked
+  const mutation=isolated&&$('#autoMutation').checked
   const persistComparison=(independent||memory)&&$('#autoPersistComparison').checked
   settingUp=true
   try{
@@ -803,7 +809,7 @@ async function setupAuto(change=false){
     linked=true;longPrompt=longPrompt||planning
     if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
    }
-   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning,isolated})
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning,isolated,mutation})
    if(answer.cancel||tree!==project?.worktree)return
    if(!answer.ok)return hint(answer.error)
    close();go('tasks')
@@ -818,8 +824,8 @@ async function setupAuto(change=false){
 
 
 let relay=null,approvedBase=null
-const relayTitles={isolating:'正在独立隔离测试',planning:'正在拟定独立验收方案',prepared:'开发前方案已生成',checking:'正在独立审查',armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
-const relayActive=()=>relay&&['armed','planning','prepared','writing','testing','checking','isolating','repair','retesting'].includes(relay.phase)
+const relayTitles={mutating:'正在核对测试检出能力',isolating:'正在独立隔离测试',planning:'正在拟定独立验收方案',prepared:'开发前方案已生成',checking:'正在独立审查',armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
+const relayActive=()=>relay&&['armed','planning','prepared','writing','testing','checking','isolating','mutating','repair','retesting'].includes(relay.phase)
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
 function requestLabel(request){
  if(request?.origin==='sender'){
@@ -831,6 +837,27 @@ function requestLabel(request){
  }
  return request?.origin==='direct'?'提交原文':'会话引文，未核实原文'
 }
+function mutationView(){
+ const proof=relay.isolated,m=proof?.mutation
+ if(!m)return ''
+ const labels={testing:'正在验证',strengthening:'正在补强',rechecking:'正在复测',done:'已核对',incomplete:'未完成'}
+ const items=m.items||[],detected=m.initial+m.improved
+ const rows=items.map(r=>{
+  const hit=r.initial==='detected',improved=r.after==='detected'
+  const result=hit?'首次检出':improved?'补强后检出':r.initial==='unknown'||r.after==='unknown'?'未能判定':'未检出'
+  const via=hit?r.hits:r.extraHits
+  const names=via?.length?' · '+(hit?'原断言':'补强断言')+'第 '+via.map(Number).join('、')+' 项':''
+  const trail=r.initial==='survived'&&r.after?' · 首次未检出':''
+  return '<li><b class="'+(hit||improved?'bound':'unresolved')+'">'+result+'</b><div>'+safe(r.label)+
+   '<small>'+safe(r.file)+' · '+safe(r.method)+' · 第 '+Number(r.line)+' 行'+trail+names+'</small></div></li>'
+ }).join('')
+ const revision=proof.snapshot&&proof.snapshot!==m.snapshot?'以下记录对应先前的受测版本，不能代表最新实现。':''
+ const stats=items.length?'首次检出 '+Number(m.initial)+' 项，补强后新检出 '+Number(m.improved)+' 项，未检出 '+Number(m.survived)+' 项，未能判定 '+Number(m.inconclusive)+' 项。':''
+ return '<details class="demandAudit mutationPanel" open><summary>变异测试 · '+safe(labels[m.phase]||'待核对')+
+  (items.length>m.inconclusive?' · 检出 '+Number(detected)+' / '+(items.length-m.inconclusive):'')+'</summary>'+
+  '<p>'+revision+stats+safe(m.reason||'')+'</p>'+(rows?'<ul>'+rows+'</ul>':'')+
+  '<p>仅在临时副本内改动。未检出可能是条件没有执行，或变化没有影响结果。不可据此认定业务缺陷。</p></details>'
+}
 function isolationView(){
  const proof=relay.isolated
  if(!proof)return ''
@@ -841,17 +868,21 @@ function isolationView(){
   const then=old?'修复前'+state(old)+(old.actual?' · 实际值 '+safe(old.actual):'')+'　':''
   const value=item.actual?(proof.retest?'修复后实际值 ':'实际值 ')+safe(item.actual):''
   return '<li><b class="'+(item.status==='pass'?'bound':'unresolved')+'">'+state(item)+'</b><div>'+
-   safe(item.scenario)+'<p>预期　'+safe(item.expected)+'</p><small>'+then+value+'</small></div></li>'
+   (item.extra?'<strong>补强用例　</strong>':'')+safe(item.scenario)+'<p>预期　'+safe(item.expected)+'</p><small>'+then+value+'</small></div></li>'
  }).join('')
  const title=proof.retest?'独立隔离复验':'独立隔离测试'
  const counts=items.length?' · 通过 '+Number(proof.passed)+' / '+items.length:''
- const missing=Number(proof.planned)-Number(proof.total)
+ const missing=Number(proof.planned)-Number(proof.covered??proof.total)
  const detail=proof.total?'已生成 '+Number(proof.total)+' 项，对应方案共 '+Number(proof.planned)+' 项。'+
   (missing>0?'另有 '+missing+' 项未生成可核对的独立断言。':''):''
  const version=proof.digest?'<small>测试摘要　'+safe(proof.digest.slice(0,12))+(proof.retest?' · 沿用修复前断言':'')+'</small>':''
- const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+safe(proof.source)+'</code></pre></details>':''
+ const showCode=s=>s.split('\n').map(l=>'<span>'+safe(l)+'</span>').join('\n')
+ const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+showCode(proof.source)+'</code></pre></details>':''
+ const booster=proof.extraSource?'<details class="isolatedCode"><summary>补强测试源码 · '+safe(proof.extraDigest.slice(0,12))+
+  '</summary><pre><code>'+showCode(proof.extraSource)+'</code></pre></details>':''
+ const gain=proof.strengthened&&proof.total?'初次 '+Number(proof.initial)+' 项，补强新增 '+Number(proof.total-proof.initial)+' 项。':''
  return '<details class="demandAudit isolatedPanel" open><summary>'+title+counts+'</summary>'+
-  '<p>'+detail+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+
+  '<p>'+gain+detail+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+booster+
   '<p>与工程报告分开统计。只在本轮保留，不计入项目测试总数。</p></details>'
 }
 function planView(){
@@ -863,7 +894,7 @@ function planView(){
  const list=plan.cases.map((item,i)=>{
   const check=checks?.[i],covered=check?.state==='covered'&&check.method
   const partial=check?.state==='partial'&&check.method
-  const independent=relay.isolated?.rows?.find(test=>test.index===i)
+  const independent=relay.isolated?.rows?.find(test=>test.index===i&&!test.supplement)
   const evidence=independent?({pass:'独立断言通过',fail:'独立断言失败',error:'独立执行异常'}[independent.status]||'独立用例待核对'):
    relay.isolated?.rows?'未生成独立断言':''
   const label=covered?'有对应断言':partial?'部分有依据':check?.state==='gap'?'缺少断言':checks||relay.opinion?'待核对':'待执行'
@@ -914,9 +945,9 @@ function relayBar(){
  if(!relay||!project||paused)return ''
  const active=relayActive()
  const order=['armed','writing','testing','repair','retesting']
- const step=['planning','prepared'].includes(relay.phase)?0:order.indexOf(['checking','isolating'].includes(relay.phase)?'testing':relay.phase)
+ const step=['planning','prepared'].includes(relay.phase)?0:order.indexOf(['checking','isolating','mutating'].includes(relay.phase)?'testing':relay.phase)
  const done=relay.phase==='complete'
- const unresolved=done&&relay.automatic&&(relay.isolated&&(!['pass','replayed'].includes(relay.isolated.status)||relay.isolated.total<relay.isolated.planned)||relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
+ const unresolved=done&&relay.automatic&&(relay.isolated&&(!['pass','replayed'].includes(relay.isolated.status)||(relay.isolated.covered??relay.isolated.total)<relay.isolated.planned||relay.isolated.mutation?.phase==='incomplete'||relay.isolated.mutation?.survived||relay.isolated.mutation?.inconclusive)||relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
  const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">
@@ -926,7 +957,7 @@ function relayBar(){
    const used=i<3||relay.repairRequested
    const state=done&&used||active&&i<step?'done':active&&i===step?'now':''
    return `<li class="${state}"><b>${i+1}</b>${t}${done&&!used?' · 无需':''}</li>`
- }).join('')}</ol>${isolationView()}${planView()}${secondView()}${auditView()}</section>`
+ }).join('')}</ol>${mutationView()}${isolationView()}${planView()}${secondView()}${auditView()}</section>`
 }
 function relayInfo(){
  if(!relayActive())return
