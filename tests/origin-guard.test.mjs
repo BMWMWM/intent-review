@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {automaticProject} from '../desktop/automatic.mjs'
 import {projectRoot,scan} from '../tracker/project.mjs'
 
-async function setup(t,{reopen=false}={}){
+async function setup(t,{reopen=false,persistComparison=false}={}){
  const root=await mkdtemp(path.join(tmpdir(),'ir-origin-'))
  t.after(()=>rm(root,{recursive:true,force:true}))
  const write=(name,body)=>writeFile(path.join(root,name+'.py'),body+'\n')
@@ -27,7 +27,7 @@ async function setup(t,{reopen=false}={}){
  const reviews=[],runs=[]
  const {worktree}=project
  const mode=automaticProject({checked:{worktree,root,kind:'pytest',entry:'test_old.py',reportPath:'验收助手-pytest.xml'},
-  source:'codex',allowRepair:true,memory:reopen,valid:()=>true,refresh,abort:()=>{},emit:()=>{},
+  source:'codex',allowRepair:true,memory:reopen,persistComparison,valid:()=>true,refresh,abort:()=>{},emit:()=>{},
   store:{memories:async()=>[],baseline:async()=>({...report(before),cached:true}),remember:async()=>true},
   run:async rev=>{runs.push(rev);return report(await refresh(),runs.length===1)},
   onReview:item=>reviews.push(item),checkConnection:()=>{const held=gate;gate=null;return held??true}})
@@ -182,5 +182,26 @@ test('重启后原始正文仍被拒收，必须本次启用比对且同一轮�
    assert.equal(f.runs.length,0,variant)
    assert.equal(f.reviews.some(x=>x.request?.text),false)
   }
+ }
+})
+
+test('仅授权的项目可跨会话自动恢复指纹核对，不扩大原文权限且可当次暂停',async t=>{
+ const prior=await setup(t,{persistComparison:true})
+ assert.equal(prior.mode.status().compare,false)
+ for(const sessionId of ['earlier','newer']){
+  const f=await setup(t,{reopen:true,persistComparison:true})
+  assert.equal(f.mode.status().compare,true)
+  assert.equal(f.mode.status().persistComparison,true)
+  assert.equal(await f.probe({sessionId}),false)
+  assert.equal(await f.event('compare','',{probe:true,sessionId}),true)
+  const text='订单刚好一百元时应当优惠十元。'
+  const hash=comparisonDigest(f.worktree,sessionId,'order',text)
+  assert.equal(await f.event('compare',hash,{sessionId,probe:false}),true)
+  assert.equal(f.runs.length,0)
+  if(sessionId==='earlier')assert.ok(f.mode.setComparison(false))
+  await f.add()
+  const reply=await f.submit({sessionId,text:'验收用例 test_new 满额减免十元\n【本轮需求】\n'+text+'\n【需求结束】'})
+  assert.equal(reply?.decision,sessionId==='earlier'?undefined:'block')
+  assert.equal(f.runs.length,sessionId==='earlier'?0:1)
  }
 })

@@ -594,27 +594,141 @@ function autoBar(){
  <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
 }
 function memoryLabel(a){
- const lines=[a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.memoryNotice].filter(Boolean)
+ const lines=[a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.persistComparison?'跨会话自动恢复已开启':'',a.memoryNotice].filter(Boolean)
  return lines.length?`<small>${safe(lines.join(' · '))}</small>`:''
 }
 async function showMemories(){
  if(!project||!projectMode?.memory)return
  const tree=project.worktree
- const result=await host.autoControl(tree,'memories').catch(()=>null)
- if(tree!==project?.worktree||!projectMode?.memory)return
- if(!result?.ok)return toast('暂时不能读取业务记忆。')
- const rows=result.items.map(m=>`<li><b>${safe(m.summary)}</b><small>${safe(stamp(m.at))} · 关联 ${m.tests.length} 项</small><small>${safe(m.tests.join('、'))}</small></li>`).join('')
- modal('项目业务记忆',`<p>仅保留本项目最近二十条通过记录的业务摘要。旧规则可能已被新需求调整，关联用例的运行结果优先。</p>
- ${rows?'<ol class="memoryList">'+rows+'</ol>':'<p class="inset">还没有可核实的通过记录。</p>'}
- <div class="actions formActions">${rows&&!relayActive()?btn('clearMemory','清空记忆','','danger'):''}${btn('autoManage','返回设置','','primary')}</div>`)
+ const current=title=>panel.open&&title===$('#panelTitle')&&tree===project?.worktree&&projectMode?.memory
+ const title=$('#panelTitle')
+ const result=await host.autoControl(tree,'rules').catch(()=>null)
+ if(!current(title))return
+ if(!result?.ok||!result.library)return hint(result?.error||'暂时不能读取规则库。')
+ let library=result.library,query='',saving=false
+ const date=at=>new Date(at).toLocaleString('zh-CN',{hour12:false})
+ const on=(act,fn)=>panel.querySelectorAll(`[data-act="${act}"]`).forEach(button=>{
+  button.onclick=event=>{event.stopPropagation();if(!saving)fn(library.items.find(r=>r.id===button.dataset.key))}
+ })
+ const states=r=>[r.enabled?'已启用':'已停用',r.confirmed?'已确认':'待确认',
+  r.evidenced?'已关联用例':r.tests.length?'需复核':'待补证'].join(' · ')
+ const footer=buttons=>`<div class="actions formActions">${btn('backRules','返回规则库')}${buttons}</div>`
+ const page=(name,body,buttons)=>{
+  modal(name,body+footer(buttons))
+  on('backRules',list)
+ }
+ const save=async(action,row,fields={})=>{
+  const title=$('#panelTitle')
+  if(saving||!current(title))return
+  if(relayActive())return hint('本轮结束后再修改业务规则。')
+  const clear=action==='clearMemory'
+  const payload={libraryVersion:library.version}
+  if(!clear)Object.assign(payload,{action},row?{id:row.id,version:row.version}:{},fields)
+  saving=true
+  const res=await host.autoControl(tree,clear?action:'changeRule',payload).catch(()=>null)
+  saving=false
+  if(!current(title))return
+  if(!res?.ok||!res.library)return hint(res?.error||'未能保存，请刷新规则库。')
+  library=res.library
+  if(clear){
+   relay=null;close();draw();toast('已清空本项目业务规则。');return
+  }
+  if(['add','edit'].includes(action))query=''
+  list()
+ }
+ const edit=row=>{
+  page(row?'编辑业务规则':'新增业务规则',`<label class="field" for="ruleText">适用条件与预期结果</label>
+  <textarea id="ruleText" rows="4" maxlength="200" placeholder="例如，订单付款后七天内可申请退款。">${safe(row?.summary)}</textarea>
+  <p class="hint">请用中文写一条规则，限 200 字。请勿填写个人信息、密钥或代码。${row?'修改内容后需重新确认，原用例须复核后再关联。':'保存后可关联已通过的用例。'}</p>`,btn('saveRule','保存规则','','primary'))
+  $('#ruleText').focus()
+  on('saveRule',()=>save(row?'edit':'add',row,{summary:$('#ruleText').value.trim()}))
+ }
+ const remove=row=>{
+  page(row?'删除这条业务规则？':'清空本项目全部业务规则？',`<p>${row?safe(row.summary):'将删除 '+library.items.length+' 条规则，包括已停用及搜索结果之外的规则。'}</p>
+   <p class="hint">关联信息和修订历史将一并删除，无法撤销。项目文件不受影响。后续验收可能再次记录同一规则，如需保留但暂停使用，请选择停用。</p>`,
+   btn('continue',row?'确认删除':'确认清空','','danger'))
+  on('continue',()=>save(row?'delete':'clearMemory',row))
+ }
+ const bind=row=>{
+  const method=name=>name.replace(/\(\)$/,'')
+  const selected=new Set(row.tests.map(method))
+  const used=new Set(library.items.filter(r=>r!==row).flatMap(r=>r.tests.map(method)))
+  const names=[...new Set((library.candidates||[]).map(method))].filter(n=>!used.has(n))
+  const choices=names.map((n,i)=>`<label class="checkline"><input type="checkbox" value="${i}" ${selected.has(n)?'checked':''}><span>${safe(n)}</span></label>`).join('')
+  page('核对关联用例',`<b>${safe(row.summary)}</b>
+   <p class="hint">仅列出当前完整通过报告中名称唯一、未跳过且未关联其他规则的用例。请确认用例确实覆盖这条规则。最多选择 20 项，保存将替换原关联并确认规则。</p>
+   ${row.tests.length?'<small>原关联　'+safe(row.tests.join('、'))+'</small>':''}
+   ${choices?`<input id="findTest" type="search" class="ruleSearch" placeholder="搜索用例名" aria-label="搜索用例名">
+    <div id="ruleTests" class="scrollList">${choices}</div><small id="chosenTests" aria-live="polite"></small>`
+    :'<p class="inset">尚无可关联用例。请检查当前工程报告或已有绑定。</p>'}`,
+    (row.tests.length?btn('unbindRule','解除全部关联','','danger'):'')+(choices?btn('saveBindings','确认关联','','primary'):''))
+  on('unbindRule',()=>save('unbind',row))
+  if(!choices)return
+  const chosen=()=>$$('#ruleTests input:checked').map(input=>names[Number(input.value)])
+  const update=()=>{
+   const q=$('#findTest').value.trim().toLowerCase()
+   let visible=0
+   $$('#ruleTests label').forEach((label,i)=>{
+    label.hidden=!names[i].toLowerCase().includes(q)
+    if(!label.hidden)visible++
+   })
+   const count=chosen().length
+   $('#chosenTests').textContent=`匹配 ${visible} 项 · 已选 ${count} 项，包括搜索隐藏项`
+   $('[data-act=saveBindings]').disabled=!count||count>20
+  }
+  $('#findTest').oninput=update
+  $('#ruleTests').onchange=update
+  update()
+  on('saveBindings',()=>save('bind',row,{tests:chosen()}))
+ }
+ function list(){
+  const active=library.items.filter(r=>r.enabled).length,locked=relayActive()
+  const rows=library.items.map(r=>{
+   const action=(a,t,c='')=>btn(a,t,'','tiny '+c,r.id)
+   const history=r.history.map(h=>`<div><small>第 ${h.version} 版 · ${safe(date(h.updatedAt))} · ${states(h)}</small><p>${safe(h.summary)}</p><small>${safe(h.tests.join('、'))}</small></div>`).join('')
+   return `<li><div class="actions ruleFlags">${r.enabled?'':badge('已停用')}${r.confirmed?badge('已确认'):badge('待确认')}${r.evidenced?'':badge(r.tests.length?'需复核':'待补证')}<small>${r.source==='manual'?'手动新增':'来自验收'} · 第 ${r.version} 版</small></div>
+    <b>${safe(r.summary)}</b>
+    ${r.tests.length?'<small>'+(r.evidenced?'关联用例':'原用例，尚需复核')+'　'+safe(r.tests.join('、'))+'</small>':''}
+    <small>记录于 ${safe(date(r.at))}${r.version>1?' · 更新于 '+safe(date(r.updatedAt)):''}</small>
+    ${history?`<details class="ruleHistory"><summary>近期修订（${r.history.length}）</summary>${history}</details>`:''}
+    ${locked?'':`<div class="actions ruleActions">${r.confirmed?'':action('confirmRule','确认规则','soft')}${action('editRule','编辑')}${action('bindRule','关联用例')}${action('toggleRule',r.enabled?'停用':'恢复')}${action('deleteRule','删除','danger')}</div>`}
+   </li>`
+  }).join('')
+  modal('项目业务规则库',`<div class="row"><b>已启用 ${active} 条 · 共 ${library.items.length} / ${library.limit} 条</b>
+   <div class="actions">${btn('memories','刷新','rotate-cw','tiny')}${locked?'':btn('addRule','新增规则','','primary tiny')}</div></div>
+   <p class="hint">已启用的规则用于后续审查。确认代表认可业务描述，用例是否通过以最新报告为准。${locked?'本轮结束后可编辑。':''}${library.items.length>=library.limit?'已达到容量上限，请先清理旧规则。':''}</p>
+   ${rows?`<input type="search" id="ruleQuery" class="ruleSearch" aria-label="搜索业务规则" placeholder="搜索规则、状态或用例名" value="${safe(query)}">
+   <ol class="memoryList">${rows}</ol><p id="ruleEmpty" hidden>没有匹配的规则。</p>`:'<p class="inset">还没有规则。可以手动新增，或等待验收通过后自动记录。</p>'}
+   <div class="actions formActions">${rows&&!locked?btn('clearMemory','清空规则库','','danger'):''}${btn('autoManage','返回设置','','soft')}</div>`)
+  if(rows){
+   const filterRules=()=>{
+    query=$('#ruleQuery').value
+    const q=query.trim().toLowerCase()
+    let count=0
+    $$('.memoryList li').forEach((li,i)=>{
+     const r=library.items[i]
+     li.hidden=![r.summary,states(r),...r.tests].join(' ').toLowerCase().includes(q)
+     if(!li.hidden)count++
+    })
+    $('#ruleEmpty').hidden=!!count
+   }
+   $('#ruleQuery').oninput=filterRules
+   filterRules()
+  }
+  on('addRule',edit);on('editRule',edit);on('bindRule',bind)
+  on('confirmRule',row=>save('confirm',row))
+  on('toggleRule',row=>save(row.enabled?'disable':'enable',row))
+  on('deleteRule',remove);on('clearMemory',remove)
+ }
+ list()
 }
 function manageAuto(){
  if(!projectMode||!project)return
  const a=projectMode
  modal('自动验收设置',`<div class="inset"><b>${safe(tLabel(project.root))}</b><p>${safe(autoLabels[a.phase])}</p><small>${safe(a.runtimeLabel||'请检查本机配置')}${a.allowRepair?' · 每轮最多修复一次':''}</small>${memoryLabel(a)}</div>
  <p>仅在此项目使用。打开项目或收到可信的 Codex 启动与提交事件时，助手可自动启动。补测和修复由原会话按你的要求完成。暂停跟踪可暂时停用。</p>
- <div class="actions prefsActions">${!relayActive()?btn('changeAuto','调整授权','','soft'):''}${a.memory?btn('memories','查看业务记忆','','soft'):''}</div>
- ${a.phase==='ready'&&(a.independent||a.memory)&&!relayActive()?`<p class="hint">转交工具可用本轮指纹核对重启前的会话。仅本次打开有效，不读取历史消息。</p><div class="actions prefsActions">${btn('comparison',a.compare?'停用旧会话核对':'核对旧会话','','soft')}</div>`:''}
+ <div class="actions prefsActions">${!relayActive()?btn('changeAuto','调整授权','','soft'):''}${a.memory?btn('memories','管理业务规则','','soft'):''}</div>
+ ${a.phase==='ready'&&(a.independent||a.memory)&&!relayActive()?`<p class="hint">转交工具可用本轮指纹核对旧会话，不读取历史消息。下方开关仅本次打开有效。${a.persistComparison?'重启后将恢复核对。长期停用请调整授权。':'要在重启后自动恢复，请调整授权。'}</p><div class="actions prefsActions">${btn('comparison',a.compare?'本次停用旧会话核对':'本次核对旧会话','','soft')}</div>`:''}
  <div class="actions prefsActions">${btn('autoForget','撤销项目授权','unplug','danger')}${btn('runSettings','查看本机留存','settings-2','soft')}</div>
  <p class="hint">撤销会停止当前测试，清除本机自动执行设置和项目业务记忆。保留项目接入和已有文件，需要时可从接入工具中单独移除。</p>
  <div class="actions formActions">${btn('cancel','返回清单','','primary')}</div>`)
@@ -641,14 +755,23 @@ async function setupAuto(change=false){
  <div class="setupItem">${I('wand-sparkles')}<div><h3>3　自动接收下一次任务</h3><p>原会话补写测试，助手运行并核对结果。普通问答不触发修复。成功后自动等待下一轮。</p></div></div>
  <label class="checkline"><input id="autoRepair" type="checkbox"><span>允许新增用例失败时，反馈用例名并请原会话修复一次。每轮最多一次，不允许改动测试。</span></label>
  <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　每轮最多一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
- <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务记忆</b>　在本机保存最近二十条已通过的业务摘要、关联用例名和时间。关闭后重新授权将清除记忆。</span></label>
+ <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务规则库</b>　在本机保存最多 100 条规则、关联用例名、时间和最近 5 版历史。可手动维护。关闭后重新授权将清空本项目规则库。</span></label>
+ <label class="checkline"><input id="autoPersistComparison" type="checkbox" disabled><span><b>跨会话自动恢复</b>　需先开启独立审查或规则库。重启后仍允许转交工具用本轮指纹唤醒助手，核对本项目的会话引文。不会读取历史消息。</span></label>
  <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
  <div class="actions prefsActions">${btn('setupDefault','使用默认环境开启','play','primary')}${btn('setupDirectory','选择安装目录','folder-open','soft')}${btn('setupFile','选择可执行文件','','link')}</div></div>`)
  if(change){
   $('#autoRepair').checked=!!projectMode.allowRepair
   $('#autoIndependent').checked=!!projectMode.independent
   $('#autoMemory').checked=!!projectMode.memory
+  $('#autoPersistComparison').checked=!!projectMode.persistComparison
  }
+ const updateComparison=()=>{
+  const option=$('#autoPersistComparison')
+  option.disabled=!$('#autoIndependent').checked&&!$('#autoMemory').checked
+  if(option.disabled)option.checked=false
+ }
+ $('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
+ updateComparison()
  const kind=()=>$('#autoTool')?.value||choices[0]
  const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
  if($('#autoTool'))$('#autoTool').onchange=update
@@ -657,6 +780,7 @@ async function setupAuto(change=false){
  const launch=async custom=>{
   if(settingUp||!panel.open||project?.worktree!==tree)return
   const repair=$('#autoRepair').checked,k=kind(),independent=$('#autoIndependent').checked,memory=$('#autoMemory').checked
+  const persistComparison=(independent||memory)&&$('#autoPersistComparison').checked
   settingUp=true
   try{
    if(!linked){
@@ -666,7 +790,7 @@ async function setupAuto(change=false){
     linked=true
     if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
    }
-   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory})
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison})
    if(answer.cancel||tree!==project?.worktree)return
    if(!answer.ok)return hint(answer.error)
    close();go('tasks')
@@ -699,6 +823,8 @@ function secondView(){
  if(!o)return ''
  const label={impact:'可能影响旧功能',gap:'发现待验场景',none:'未发现明确遗漏',uncertain:'业务条件待确认',skipped:'本轮未完成'}[o.kind]
  return `<section class="opinion"><b>独立 AI 审查 · ${safe(label)}</b>${o.seconds?'<small>耗时 '+Number(o.seconds)+' 秒 · 送审 '+Number(o.included)+' 项，审查时新增 '+Number(o.total)+' 项 · 对照 '+Number(o.compared)+' 条历史规则</small>':''}
+  ${o.coverage?'<small>对照原有用例 '+Number(o.coverage.existingIncluded)+' 项 · 候选 '+Number(o.coverage.existingEligible)+' 项'+(o.coverage.truncated?' · 仅审查所选片段':'')+'</small>':''}
+  ${o.anchored?'<p><strong>与已有用例的区别</strong>　'+safe(o.difference)+'</p><small>相关实现 '+safe(o.implementation)+' · 对照用例 '+safe(o.nearest)+'</small>':''}
   ${o.priorSummary?'<p><strong>关联旧规则</strong>　'+safe(o.priorSummary)+'</p>':''}
   ${o.scenario?'<p><strong>反例</strong>　'+safe(o.scenario)+'</p><p><strong>预期</strong>　'+safe(o.expected)+'</p>':''}
   <p>${safe(o.reason)}</p>${o.asked?'<small>'+(o.additional?.length?'追问后新增 '+o.additional.length+' 项 · '+safe(o.additional.join('、')):'已请求开发会话核实，尚未取得补充断言。')+'</small>':''}
@@ -1330,15 +1456,6 @@ function act(a,k){
  }
  case 'changeAuto':void setupAuto(true);break
  case 'memories':void showMemories();break
- case 'clearMemory':{
-  const tree=project?.worktree
-  if(tree)ask('清空本项目业务记忆？','删除本机保存的规则摘要和用例名。不会删除项目文件，后续通过的任务仍可生成新记忆。','清空记忆',async()=>{
-   if(tree!==project?.worktree)return
-   const r=await host.autoControl(tree,'clear-memories')
-   if(r.ok){relay=null;draw();toast('已清空本项目业务记忆。')}else toast(r.error)
-  })
-  break
- }
  case 'autoRetry':void host.autoControl(project.worktree,'rebuild').then(r=>{if(!r.ok)hint(r.error)});break
  case 'autoForget':ask('撤销这个项目的自动授权？','将停止执行，将清除本机项目记忆，今后要重新开启才能自动运行工程测试。','撤销授权',async()=>{
    const r=await host.autoControl(project.worktree,'forget')

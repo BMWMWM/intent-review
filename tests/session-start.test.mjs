@@ -264,3 +264,36 @@ test('未授权不消费输入，其他工具、错误项目、空指令、子�
   assert.deepEqual((await attempt(root,input)).order,[])
   assert.deepEqual(tracker.state.events,[])
 })
+
+test('冷启动指纹只走专用持久授权，原文、未授权与失效唤醒不读取标准输入',unix,async t=>{
+ const helper=`import {runCli} from `+JSON.stringify(cli.href)+`
+   import {openTracker} from `+JSON.stringify(index.href)+`
+   const [root,type,allow]=process.argv.slice(1)
+   const calls=[]
+   let tracker
+   const result=await runCli([type,'--project',root,'--session','alpha','--task','beta'],{
+    canWake(){calls.push('wrong');return true},
+    canWakeComparison(project){calls.push('check');return project.original===root&&allow!=='deny'},
+    async wake(){
+     calls.push('wake')
+     if(allow==='fail')return false
+     tracker=await openTracker(root,()=>{},{intervalMs:0,sources:['codex'],feedback:e=>{
+      calls.push(e.probe?'probe':/^[a-f0-9]{64}$/.test(e.text)?'digest':'unsafe')
+      return true
+     }})
+     return true
+    }
+   })
+   tracker?.close()
+   console.log(JSON.stringify({calls,result}))`
+ for(const [type,mode,calls] of [['origin','ok',[]],['compare','deny',['check']],
+  ['compare','fail',['check','wake']],['compare','ok',['check','wake','probe','digest']]]){
+  const {root}=await fixture(t)
+  const proc=execute(process.execPath,['--input-type=module','-e',helper,root,type,mode],{cwd:root,timeout:4000})
+  if(calls.includes('probe'))proc.child.stdin.end('订单金额满一百元，应免运费。')
+  const {stdout}=await proc
+  const out=JSON.parse(stdout.trim().split('\n').at(-1))
+  assert.deepEqual(out.calls,calls)
+  assert.equal(out.result===0,calls.includes('probe'))
+ }
+})

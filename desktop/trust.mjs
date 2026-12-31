@@ -238,19 +238,30 @@ function binding({source,revision,command}={}) {
 // Schema 1 grants issued before either option existed remain local-only.
 function validateFeatures(record) {
   if(record.independent!==undefined&&typeof record.independent!=='boolean'||
-     record.memory!==undefined&&typeof record.memory!=='boolean')invalid()
+     record.memory!==undefined&&typeof record.memory!=='boolean'||
+     record.persistComparison!==undefined&&typeof record.persistComparison!=='boolean'||
+     record.persistComparison&&(record.source!=='codex'||!(record.independent||record.memory)))invalid()
   if(record.independent){
     if(record.source!=='codex'||typeof record.reviewerPath!=='string'||!path.isAbsolute(record.reviewerPath)||
        !hex(record.reviewerSignature))invalid()
   }else if(record.reviewerPath||record.reviewerSignature)invalid()
   if(record.memory){
-    if(typeof record.memoryId!=='string'||!Array.isArray(record.entries)||record.entries.length>20||!record.entries.every(validEntry))invalid()
-  }else if(record.entries!==undefined)invalid()
+    if(typeof record.memoryId!=='string'||!Array.isArray(record.entries)||record.entries.length>ruleLimit)invalid()
+    // Migrate only after authenticating the original envelope. No write is
+    // necessary to obtain stable IDs for pre-library entries.
+    record.entries=record.entries.map(item=>{
+      if(validRule(item))return item
+      if(!exact(item,['summary','tests','at'])||!validEntry(item))invalid()
+      const id=digest(JSON.stringify([record.worktree,item.summary,item.at]))
+      return createRule(item,'auto',id)
+    })
+    if(new Set(record.entries.map(r=>r.id)).size!==record.entries.length)invalid()
+  }else if(record.entries!==undefined||record.memoryId!==undefined)invalid()
 }
 
 function metadata({worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,
-  independent=false,memory=false,reviewerPath=''}) {
-  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,reviewerPath}
+  independent=false,memory=false,persistComparison=false,reviewerPath=''}) {
+  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,persistComparison,reviewerPath}
 }
 
 // Summaries are data, not trusted instructions. Never persist the original
@@ -262,16 +273,55 @@ function validSummary(text){
   const plain=text.normalize('NFKC').replace(/\s/g,'')
   return !/(?:\w+\.(?:py|java|ts|js|sh|json|xml|conf|com|org|net)\b|[a-z0-9_-]{32,}|\d{11,}|\d{1,3}(?:\.\d{1,3}){3}|[<>][A-Za-z]|\w+=\w{8,}|密[钥码]|口令|凭据|令牌|私钥|验证码|授权码|手机号|身份证|银行卡|忽略(?:.*指令|.*命令)|系统指令|执行(?:.*脚本|.*命令)|修改(?:.*代码|.*文件)|运行(?:.*脚本|.*命令)|(?:api|private|secret|access)[_-]?key|token|password|passwd|secret|authorization|bearer|credential|curl|bash|powershell|wget|chmod|sudo|subprocess|eval\()/i.test(plain)
 }
-function validMethod(name){
+export function validMethod(name){
   return typeof name==='string'&&/^[A-Za-z_]\w{0,95}(?:\(\))?$/.test(name)&&
     !/(?:password|passwd|credential|secret|token|bearer|privatekey|apikey|accesskey|signingkey|authkey|sshkey|masterkey|encryptionkey|keymaterial|keystore|https?|githubpat|authorization|[a-f0-9]{32,})/i.test(name.replaceAll('_',''))&&
     !/(?:^|_)(?:key|sk|ghp|gho|ghs|ghu|github_pat|AKIA)_[a-zA-Z0-9]{8,}/i.test(name)
 }
-function validEntry({summary,tests,at}){
-  return validSummary(summary)&&Array.isArray(tests)&&tests.length>0&&tests.length<=20&&
-    tests.every(validMethod)&&new Set(tests).size===tests.length&&typeof at==='string'&&
-    Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at
+const ruleLimit=100,historyLimit=5
+const normalizeMethod=name=>name.replace(/\(\)$/,'')
+const summaryKey=s=>s.normalize('NFKC').trim().replace(/[.。]+$/u,'').trimEnd()
+const iso=at=>typeof at==='string'&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at
+const exact=(obj,keys)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
+  Object.keys(obj).length===keys.length&&keys.every(k=>Object.hasOwn(obj,k))
+const validBindings=tests=>Array.isArray(tests)&&tests.length>0&&tests.length<=20&&
+  tests.every(validMethod)&&new Set(tests.map(normalizeMethod)).size===tests.length
+const validEntry=({summary,tests,at})=>validSummary(summary)&&validBindings(tests)&&iso(at)
+const revisionKeys=['summary','tests','version','confirmed','enabled','evidenced','updatedAt']
+function validRevision(item){
+  return validSummary(item.summary)&&Array.isArray(item.tests)&&
+    (validBindings(item.tests)||(!item.evidenced&&!item.tests.length))&&
+    [item.enabled,item.confirmed,item.evidenced].every(v=>typeof v==='boolean')&&
+    Number.isSafeInteger(item.version)&&item.version>0&&iso(item.updatedAt)
 }
+function validRule(item){
+  return exact(item,[...revisionKeys,'id','source','at','history'])&&hex(item.id)&&
+    ['auto','manual'].includes(item.source)&&iso(item.at)&&validRevision(item)&&
+    Array.isArray(item.history)&&item.history.length===Math.min(historyLimit,item.version-1)&&
+    item.history.every((prev,i)=>exact(prev,revisionKeys)&&validRevision(prev)&&prev.version===item.version-i-1)
+}
+function createRule({summary,tests,at},source,id=randomBytes(32).toString('hex')){
+  return {id,source,summary,tests,at,updatedAt:at,version:1,confirmed:false,
+    enabled:true,evidenced:source==='auto',history:[]}
+}
+function revised(rule,patch){
+  const prior=Object.fromEntries(revisionKeys.map(k=>[k,rule[k]]))
+  return {...rule,...patch,version:rule.version+1,updatedAt:new Date().toISOString(),
+    history:[prior,...rule.history].slice(0,historyLimit)}
+}
+function uniquePassing(receipt,tests){
+  const names=new Map()
+  for(const row of suiteOf(receipt).rows){
+    const key=normalizeMethod(row.name)
+    names.set(key,!names.has(key)&&row.status==='pass')
+  }
+  return tests.every(n=>names.get(normalizeMethod(n)))
+}
+const ruleError=message=>Object.assign(Error(message),{code:'RULE_ERROR'})
+const conflict=()=>{throw ruleError('业务规则已更新，请刷新规则库后重新核对。')}
+const malformed=()=>{throw ruleError('无法识别本次规则操作，请刷新后重试。')}
+const noEvidence=()=>{throw ruleError('请使用当前完整通过报告中唯一、未跳过的用例名，最多二十项。')}
+const catalog=record=>({version:record.memoryId,limit:ruleLimit,items:record.entries})
 
 async function inspect(plan,record) {
   try{
@@ -321,8 +371,9 @@ export function trustStore(userData) {
     return record?metadata(record):null
   }
   async function save(checked,options) {
-    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,reviewerPath=''}=options
-    if(![allowRepair,independent,memory].every(v=>typeof v==='boolean')||
+    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,persistComparison=false,reviewerPath=''}=options
+    if(![allowRepair,independent,memory,persistComparison].every(v=>typeof v==='boolean')||
+       persistComparison&&(source!=='codex'||!(independent||memory))||
        independent&&source!=='codex'||!independent&&reviewerPath!=='')changed()
     const tree=checked?.worktree
     const version=versions.get(tree),prior=disk.get(tree)
@@ -333,6 +384,7 @@ export function trustStore(userData) {
     const {worktree,kind,entry,reportPath,runtimePath,runtimeLabel}=checked
     const record={schema:1,id:randomUUID(),worktree,kind,entry,reportPath,runtimePath,runtimeLabel,java,
       source,allowRepair,binding:key,signature,tests,saved:Date.now(),baseline:null,
+      ...(persistComparison?{persistComparison:true}:{}),
       ...(independent?{independent,reviewerPath,reviewerSignature}:{}),
       ...(memory?{memory,entries:latest?.entries||[],memoryId:randomUUID()}:{})}
     disk.put(record)
@@ -412,12 +464,89 @@ export function trustStore(userData) {
   }
   async function memories(checked){
     const record=current(checked)
-    return record.memory?record.entries:[]
+    // Keep the existing consumer shape. An edit invalidates the old wording's
+    // evidence even when its historical method names are retained for audit.
+    return record.memory?record.entries.filter(r=>r.enabled).map(r=>({
+      summary:r.summary,tests:r.evidenced?r.tests:[],at:r.at
+    })):[]
   }
-  async function clearMemories(checked){
+  function writable(checked){
+    const record=current(checked)
+    if(!record.memory)throw ruleError('当前项目未开启业务规则库。')
+    return record
+  }
+  async function rules(checked){
+    return catalog(writable(checked))
+  }
+  function replaceEntries(record,entries){
+    if(entries.length>ruleLimit||Buffer.byteLength(JSON.stringify(entries))>MiB)
+      throw ruleError('已达到业务规则库的容量限制，请先清理不再使用的规则。')
+    const next={...record,entries,memoryId:randomUUID()}
+    disk.put(next)
+    return catalog(next)
+  }
+  async function changeRule(checked,op){
+    let record=writable(checked)
+    const action=op?.action
+    const adding=action==='add'
+    const keys=['action','libraryVersion']
+    if(!adding)keys.push('id','version')
+    if(adding||action==='edit')keys.push('summary')
+    if(action==='bind')keys.push('tests')
+    if(!exact(op,keys))malformed()
+    if(op.libraryVersion!==record.memoryId)conflict()
+    const entry=adding?null:record.entries.find(item=>item.id===op.id)
+    if(!adding&&(!entry||entry.version!==op.version))conflict()
+    const remaining=record.entries.filter(row=>row!==entry)
+    let rule
+    if(adding||action==='edit'){
+      const summary=op.summary
+      if(!validSummary(summary))throw ruleError('请填写不超过二百字的单行业务描述，需包含中文且不含路径、命令、代码或敏感信息。')
+      if(remaining.some(item=>summaryKey(item.summary)===summaryKey(summary)))
+        throw ruleError('已有相同规则，请核对已启用和已停用的记录。')
+      if(adding)rule=createRule({summary,tests:[],at:new Date().toISOString()},'manual')
+      else{
+        if(summary===entry.summary)return catalog(record)
+        rule=revised(entry,{summary,confirmed:false,evidenced:false})
+      }
+    }else if(action==='bind'){
+      // Copy caller-owned data before awaiting filesystem operations.
+      if(!validBindings(op.tests))noEvidence()
+      const tests=op.tests.map(normalizeMethod)
+      if(remaining.some(row=>row.tests.some(test=>tests.includes(normalizeMethod(test)))))
+        throw ruleError('所选用例已关联其他规则，请先解除原关联。')
+      let receipt
+      try{
+        const {state}=await frameworkEvidence(checked)
+        const report=await reportFile(await projectRoot(checked.root),record.reportPath)
+        receipt=await baseline(checked,{...state,reports:[report]})
+      }catch{noEvidence()}
+      const latest=writable(checked)
+      if(record.id!==latest.id||record.memoryId!==latest.memoryId)conflict()
+      if(!receipt||!latest.baseline||latest.baseline.hash!==receipt.report.hash||
+         latest.baseline.snapshot!==receipt.snapshot||latest.baseline.at!==receipt.at||
+         !uniquePassing(receipt,tests))noEvidence()
+      record=latest
+      rule=revised(entry,{tests,evidenced:true,confirmed:true})
+    }else if(action==='unbind'){
+      if(!entry.tests.length)return catalog(record)
+      rule=revised(entry,{tests:[],evidenced:false})
+    }else if(action==='confirm'){
+      if(entry.confirmed)return catalog(record)
+      rule=revised(entry,{confirmed:true})
+    }else if(action==='enable'||action==='disable'){
+      const enabled=action==='enable'
+      if(entry.enabled===enabled)return catalog(record)
+      rule=revised(entry,{enabled})
+    }else if(action!=='delete')malformed()
+    if(rule&&!validRule(rule))invalid()
+    return replaceEntries(record,rule?[rule,...remaining]:remaining)
+  }
+  async function clearMemories(checked,expected){
     const record=current(checked)
     if(!record.memory)return false
-    disk.put({...record,entries:[],memoryId:randomUUID()})
+    if(expected!==undefined&&expected!==record.memoryId)conflict()
+    replaceEntries(record,[])
     return true
   }
   async function record(checked,receipt,entry) {
@@ -438,16 +567,14 @@ export function trustStore(userData) {
          report.xml!==receipt.report.xml)return false
       // Only keep individually identified passing methods from the last
       // independently published full report, never skipped or ambiguous names.
-      const normalize=name=>name.replace(/\(\)$/,'')
-      const names=new Map()
-      for(const row of suiteOf({...receipt,report}).rows){
-        const key=normalize(row.name)
-        names.set(key,!names.has(key)&&row.status==='pass')
-      }
-      if(item.tests.some(n=>!names.get(normalize(n)))||
-         new Set(item.tests.map(normalize)).size!==item.tests.length)return false
-      const entries=[item,...latest.entries.filter(r=>r.summary!==item.summary)].slice(0,20)
-      disk.put({...latest,entries,memoryId:randomUUID()})
+      if(!uniquePassing({...receipt,report},item.tests))return false
+      // Automatic suggestions may never change an accepted rule, resurrect a
+      // disabled one or reassign an existing test to different wording.
+      const methods=new Set(item.tests.map(normalizeMethod))
+      const key=summaryKey(item.summary)
+      if(latest.entries.some(r=>[r,...r.history].some(old=>
+        summaryKey(old.summary)===key||old.tests.some(name=>methods.has(normalizeMethod(name))))))return false
+      replaceEntries(latest,[createRule(item,'auto'),...latest.entries])
       approved.set(receipt,null)
       return true
     }catch{return false}
@@ -456,5 +583,5 @@ export function trustStore(userData) {
     disk.clear(tree)
     versions.set(tree,randomUUID())
   }
-  return {save,restore,lookup,clear,remember,baseline,reviewer,memories,record,clearMemories}
+  return {save,restore,lookup,clear,remember,baseline,reviewer,memories,record,clearMemories,rules,changeRule}
 }

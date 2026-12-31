@@ -671,7 +671,7 @@ test('独立审查只读一次，关联旧规则、追问新反例、失败修�
   reviews++
   if(reviews===1)return {kind:'none',summary:'超过门槛的配送费为零。'}
   assert.equal(context.history[0].summary,'超过门槛的配送费为零。')
-  return {kind:'impact',prior:1,priorSummary:context.history[0].summary,priorTests:['test_first'],
+  return {kind:'impact',anchored:true,prior:1,priorSummary:context.history[0].summary,priorTests:['test_first'],
    summary:'配送费优惠适用于恰好达到门槛的订单。',scenario:'订单刚好达五十元。',expected:'应免配送费。',reason:'未见边界用例。'}
  },steps:[{names:first,byFile:true},{names:both,byFile:true},
   {...failed([...both,'test_third']),byFile:true},{names:[...both,'test_third'],byFile:true}]})

@@ -89,7 +89,7 @@ export function fromHook(project, source, data) {
     return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}
 }
 
-export async function runCli(args,{canWake,wake}={}) {
+export async function runCli(args,{canWake,wake,canWakeComparison}={}) {
   const [type,...rest] = args
   if (!type || type === '--help' || type === 'help') { console.log(help); return 0 }
   const hook = type === 'hook'
@@ -112,8 +112,18 @@ export async function runCli(args,{canWake,wake}={}) {
           !path.isAbsolute(v.project) || !validId(v.session) || !validId(v.task)) throw new Error()
       const project = await projectRoot(v.project)
       const scope = {source:'codex',type,sessionId:v.session,taskId:v.task,requestId:randomUUID()}
-      // No wake-up and no stdin read before this project's native opt-in.
-      if (await send(project,{...scope,probe:true}) !== 'ok') throw new Error()
+      // Only a signed, project-specific opt-in may wake a cold comparison.
+      // A refusal, slow response or unsafe path is final. Never resend a body.
+      const probe = () => send(project,{...scope,probe:true})
+      let ready
+      try { ready = await probe() }
+      catch (err) {
+        if (type !== 'compare' || !['ENOENT','ECONNREFUSED'].includes(err.code) ||
+            typeof canWakeComparison !== 'function' || typeof wake !== 'function' ||
+            await canWakeComparison(project) !== true || await wake(project) !== true) throw err
+        ready = await probe()
+      }
+      if (ready !== 'ok') throw new Error()
       const input = await stdin(16*1024,2500,true)
       if (!validOrigin(input)) throw new Error()
       const text = type === 'compare' ? comparisonDigest(project.worktree,v.session,v.task,input) : input

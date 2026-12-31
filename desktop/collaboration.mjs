@@ -154,7 +154,7 @@ function changesReported(text){
    /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
 }
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,memories=[],rememberRules=false}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,memories=[],rules=memories,rememberRules=false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -185,8 +185,16 @@ ${marker}`
   if(summary)return {summary,tests}
  }
  function priorImpact(suite){
-  const passed=new Set(suite.rows.filter(c=>c.status==='pass').map(c=>c.id))
-  const missing=new Set(original.rows.filter(c=>c.status==='pass'&&!passed.has(c.id)).map(c=>norm(c.name)))
+  const index=rows=>{
+   const map=new Map()
+   for(const c of rows){
+    const key=norm(c.name)
+    map.set(key,map.has(key)||c.status!=='pass'?null:c.id)
+   }
+   return map
+  }
+  const before=index(original.rows),after=index(suite.rows)
+  const missing=new Set([...before].filter(([name,id])=>id&&after.get(name)!==id).map(([name])=>name))
   impacted=memories.filter(m=>m.tests.some(t=>missing.has(norm(t)))).map(m=>({
    summary:m.summary,tests:m.tests.filter(t=>missing.has(norm(t)))
   }))
@@ -200,13 +208,13 @@ ${marker}`
   }
   inform('checking','正在用独立的只读会话核对业务条件、遗漏与旧功能影响。')
   try{
-   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added:executedAdditions,memories,executed:suite.rows})
+   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added:executedAdditions,memories,rules,original:original.rows,executed:suite.rows})
    guard()
    if(!context.tests.length||!context.implementations.length){
     opinion={kind:'skipped',reason:'没有足够的可核实源码与新增断言，未调用模型。'}
    }else{
     const result=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
-    opinion={...result,included:context.tests.length,total:executedAdditions.length}
+    opinion={...result,coverage:context.coverage,included:context.tests.length,total:executedAdditions.length}
    }
   }catch{
    opinion={kind:'skipped',reason:'独立审查不可用、结果不完整或超时。本轮只显示本地核对结果。'}

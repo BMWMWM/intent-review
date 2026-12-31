@@ -130,5 +130,18 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .memoryList{list-style:none;margin:14px 0;padding:0;overflow-wrap:anywhere}
 .memoryList li{padding:12px 0}
 .memoryList li+li{border-top:1px solid var(--line)}
+.ruleSearch{margin:12px 0}
+.ruleFlags,.ruleActions{gap:5px}
+.ruleFlags{margin-bottom:8px}
+.ruleFlags small{margin-left:auto}
+.ruleActions{margin-top:8px}
+.ruleActions .danger{margin-left:auto}
+.ruleHistory{font-size:13px;margin-top:6px}
+.ruleHistory summary{cursor:pointer;color:var(--main);padding:4px 0}
+.ruleHistory div{background:var(--wash);padding:6px 10px;border-radius:6px;margin-bottom:4px}
+#ruleTests .checkline[hidden]{display:none}
+#ruleTests .checkline{margin:8px 0}
+#chosenTests{margin-top:8px}
+#autoPersistComparison:disabled+span{color:var(--muted)}
 .firstRun .checkline{align-items:flex-start;display:flex;gap:9px;line-height:1.6;font-size:13px}
 .firstRun .checkline input{flex-shrink:0;margin-top:4px}

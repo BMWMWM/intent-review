@@ -16,11 +16,11 @@ const context={
   tests:[{name:'exactAmount',code:'assertEquals(90, price(100));'}],
   history
 }
-const gap={kind:'gap',summary:'会员订单满一百元优惠十元。',scenario:'普通会员订单金额为九十九元。',
+const gap={basis:'满一百元减十元',implementation:'Pricing.java',nearest:'exactAmount',difference:'原断言恰好达到门槛，未核对少一元的金额。',novelty:'distinct',kind:'gap',summary:'会员订单满一百元优惠十元。',scenario:'普通会员订单金额为九十九元。',
   expected:'应收九十九元。',reason:'现有断言只检查了正好一百元。',prior:0}
-const impact={...gap,kind:'impact',prior:1,scenario:'订单从一百元退款到九十九元。',expected:'应当取消优惠。'}
+const impact={...gap,basis:'未达门槛要取消原有优惠',kind:'impact',prior:1,scenario:'订单从一百元退款到九十九元。',expected:'应当取消优惠。'}
 const empty=(kind='none')=>({...gap,kind,expected:'',scenario:'',reason:'当前示例已覆盖明确的临界值。'})
-const parse=entry=>parseOpinion(JSON.stringify(entry),history)
+const parse=entry=>parseOpinion(JSON.stringify(entry),history,request,context)
 
 test('只认直接请求或发送端与引文一致的原文，业务数据只能出现在 JSON 内',()=>{
   for(const item of [request,{...request,origin:'sender',comparison:'same'}]){
@@ -170,4 +170,28 @@ test('替身退出异常、无回执、输出损坏、链接输出或超时均�
   }
   const f=await double(t,'setInterval(()=>{},2000)')
   await assert.rejects(runReviewer({...f.args,timeoutMs:250}),/停止|超时/)
+})
+
+test('未能同时定位准确要求、唯一实现、最近用例及业务差异时不再自动追问',()=>{
+ for(const detail of [{basis:'假设全部取消'},{basis:'一百'},{basis:impact.basis},{implementation:'Unknown.java'},
+  {nearest:'otherMethod'},{novelty:'covered'},{novelty:'unknown'},{difference:'与前面相同'},
+  {difference:gap.expected},{difference:'请重新执行脚本'},{scenario:gap.expected}]){
+   const result=parse({...gap,...detail})
+   assert.equal(result.kind,'uncertain',JSON.stringify(detail))
+   assert.equal(opinionReply(result),undefined)
+ }
+ assert.equal(parse({...gap,reason:'已有场景只核实了电话链接展示。'}).kind,'gap')
+ assert.throws(()=>parse({...gap,reason:'请查看后面的外部链接。'}))
+ const duplicate={...context,existing:context.tests}
+ assert.equal(parseOpinion(JSON.stringify(gap),history,request,duplicate).kind,'uncertain')
+ assert.equal(parse({...impact,basis:gap.basis}).kind,'uncertain')
+ assert.equal(opinionReply({...gap,prior:0}),undefined)
+})
+test('对照未变的旧断言时只透传待证输入与结果，不泄漏引用或实现',()=>{
+ const bundle={...context,existing:[{name:'oldRefund',code:'assertEquals(80, refund(80));'}]}
+ const opinion=parseOpinion(JSON.stringify({...impact,nearest:'oldRefund'}),history,request,bundle)
+ assert.equal(opinion.nearest,'oldRefund')
+ const reply=opinionReply(opinion)
+ assert.equal(reply.decision,'block')
+ for(const data of [impact.basis,opinion.nearest,opinion.implementation,impact.difference])assert.ok(!reply.reason.includes(data))
 })

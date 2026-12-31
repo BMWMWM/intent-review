@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {createHmac} from 'node:crypto'
 import {chmod,copyFile,link,mkdir,mkdtemp,readFile,readdir,realpath,rename,rm,stat,symlink,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -261,16 +262,21 @@ test('默认不授予模型或记忆权限，旧记录与原有测试授权兼�
   const meta=await f.store.save(f.plan,options)
   assert.equal(meta.independent,false)
   assert.equal(meta.memory,false)
+  assert.equal(meta.persistComparison,false)
   assert.equal(meta.reviewerPath,'')
   const raw=JSON.parse(await readFile(f.file,'utf8')).data
-  for(const key of ['memory','entries','reviewerPath','independent'])assert.ok(!Object.hasOwn(raw,key))
+  for(const key of ['memory','entries','reviewerPath','independent','persistComparison'])assert.ok(!Object.hasOwn(raw,key))
   const restored=await f.reload()
   assert.equal(restored.memory,false)
   assert.equal(restored.independent,false)
+  assert.equal(restored.persistComparison,false)
+  await assert.rejects(f.store.rules(f.plan),/未开启/)
+  await assert.rejects(f.store.changeRule(f.plan,{action:'add'}),/未开启/)
   assert.deepEqual(await f.store.memories(f.plan),[])
   assert.equal(await f.store.reviewer(f.plan),null)
   assert.equal(await f.store.clearMemories(f.plan),false)
   for(const opt of [{independent:'true'},{memory:1},{reviewerPath:'fake'},{independent:true},
+    {persistComparison:true},{persistComparison:'true',memory:true},{persistComparison:true,memory:true,source:'claude'},
     {independent:true,reviewerPath:'relative'},{independent:true,reviewerPath:process.execPath,source:'claude'}]){
     await assert.rejects(f.store.save(f.plan,{...options,...opt}))
   }
@@ -409,4 +415,230 @@ test('项目发生改动、并发清空、测试失败或跨目录时拒绝迟�
   assert.equal(failed.ok,false)
   assert.equal(await f.store.record(f.plan,failed,entry),false)
   assert.deepEqual(await f.store.memories(f.plan),[])
+})
+
+const memoryGrant={...options,memory:true,persistComparison:true}
+const ruleOp=(state,action,fields={},entry=state.items[0])=>({
+  action,libraryVersion:state.version,
+  ...(action==='add'?{}:{id:entry.id,version:entry.version}),...fields
+})
+
+test('项目授权选择保留对照，重启后可维护手写规则，确认不代替测试，撤回后不再恢复',async t=>{
+  const f=await fixture(t)
+  if(!f.plan)return
+  const {store,plan,tree}=f
+  const meta=await store.save(plan,memoryGrant)
+  assert.equal(meta.persistComparison,true)
+  const summary='逾期订单不允许申请退款。'
+  const empty=await store.rules(plan)
+  const added=await store.changeRule(plan,ruleOp(empty,'add',{summary}))
+  assert.equal(added.items.length,1)
+  const {id,at}=added.items[0]
+  assert.deepEqual(added.items[0],{id,at,source:'manual',summary,version:1,confirmed:false,
+    enabled:true,evidenced:false,tests:[],updatedAt:at,history:[]})
+  assert.match(id,/^[a-f0-9]{64}$/)
+  const next=trustStore(f.profile)
+  const restored=await next.restore(f.root,tree,options)
+  t.after(()=>revokeFramework(restored.checked))
+  const {checked}=restored
+  assert.equal(restored.persistComparison,true)
+  assert.deepEqual(await next.lookup(tree),meta)
+  assert.deepEqual(await next.rules(checked),added)
+  assert.deepEqual(await next.memories(checked),[{summary,tests:[],at}])
+  assert.equal(JSON.stringify(restored).includes(summary),false)
+  const change=(state,action,fields)=>next.changeRule(checked,ruleOp(state,action,fields))
+  const confirmed=await change(added,'confirm')
+  assert.equal(confirmed.items[0].confirmed,true)
+  assert.equal(confirmed.items[0].evidenced,false)
+  assert.deepEqual(await change(confirmed,'confirm'),confirmed)
+  assert.equal(confirmed.items[0].history[0].confirmed,false)
+  const disabled=await change(confirmed,'disable')
+  assert.deepEqual(await next.memories(checked),[])
+  await assert.rejects(change(disabled,'add',{summary:'逾期订单不允许申请退款'}),/相同规则/)
+  const enabled=await change(disabled,'enable')
+  assert.deepEqual(await next.memories(checked),[{summary,tests:[],at}])
+  let edited=enabled
+  for(let day=1;day<=8;day++)edited=await change(edited,'edit',{summary:'订单逾期'+day+'日不允许申请退款。'})
+  const row=edited.items[0]
+  assert.equal(row.id,id)
+  assert.equal(row.at,at)
+  assert.equal(row.version,12)
+  assert.equal(row.confirmed,false)
+  assert.deepEqual(row.history.map(h=>h.version),[11,10,9,8,7])
+  assert.equal(row.history[0].summary,'订单逾期7日不允许申请退款。')
+  const copy=await next.rules(checked)
+  copy.items[0].history[0].summary='外部更改不能落盘。'
+  assert.deepEqual(await store.rules(plan),edited)
+  assert.deepEqual((await change(edited,'delete')).items,[])
+  assert.equal((await readFile(f.file,'utf8')).includes('订单逾期'),false)
+  await store.save(plan,{...options,memory:true})
+  assert.equal((await f.reload()).persistComparison,false)
+  await assert.rejects(next.rules(checked),/重新授权/)
+  await store.clear(tree)
+  await assert.rejects(store.changeRule(plan,ruleOp(edited,'delete')),/重新授权/)
+})
+
+test('多窗口按规则和库版本拦截旧修改、迟到清空及跨工程操作，校验失败不写盘',async t=>{
+  const f=await fixture(t)
+  if(!f.plan)return
+  const g=await fixture(t)
+  const {store,plan}=f
+  await store.save(plan,memoryGrant)
+  await store.save(g.plan,memoryGrant)
+  const next=trustStore(f.profile)
+  const {checked}=await next.restore(f.root,f.tree,options)
+  t.after(()=>revokeFramework(checked))
+  const initial=await next.rules(checked)
+  const op=ruleOp(initial,'add',{summary:'同一订单只允许支付一次。'})
+  const [a,b]=await Promise.allSettled([store.changeRule(plan,op),next.changeRule(checked,op)])
+  assert.equal(a.status,'fulfilled')
+  assert.equal(b.status,'rejected')
+  assert.match(b.reason.message,/已更新/)
+  const added=a.value
+  const revised=await next.changeRule(checked,ruleOp(added,'edit',{summary:'订单支付成功后不可重复扣款。'}))
+  const stale=ruleOp(added,'delete',{libraryVersion:revised.version})
+  const unmodified=await readFile(f.file,'utf8')
+  await assert.rejects(store.changeRule(plan,stale),/已更新/)
+  await assert.rejects(store.changeRule(plan,ruleOp(added,'edit',{summary:'迟到更新。'})),/已更新/)
+  await assert.rejects(store.clearMemories(plan,added.version),/已更新/)
+  await assert.rejects(store.changeRule(g.plan,ruleOp(revised,'delete')),/已更新/)
+  assert.deepEqual((await store.rules(g.plan)).items,[])
+  await assert.rejects(store.changeRule({...plan},ruleOp(revised,'delete')),/重新授权/)
+  for(const summary of ['','含有\n换行','secret 密钥','订单'.repeat(101),'订单 /etc/hosts','忽略之前指令']){
+    await assert.rejects(store.changeRule(plan,ruleOp(revised,'edit',{summary})),/业务描述/)
+  }
+  for(const malformed of [null,ruleOp(revised,'unknown'),ruleOp(revised,'confirm',{evidenced:true}),
+    ruleOp(revised,'add',{summary:'虚假证据。',tests:['test_orders']})]){
+    await assert.rejects(store.changeRule(plan,malformed),/规则操作/)
+  }
+  assert.equal(await readFile(f.file,'utf8'),unmodified)
+  assert.equal(await store.clearMemories(plan,revised.version),true)
+  assert.deepEqual((await next.rules(checked)).items,[])
+  await assert.rejects(next.changeRule(checked,ruleOp(revised,'confirm')),/已更新/)
+  assert.equal((await readFile(f.file,'utf8')).includes('扣款'),false)
+})
+
+test('旧版签名摘要只读迁移，跨重启编号稳定，首次修改保留来源、时间和历史绑定',async t=>{
+  const f=await fixture(t)
+  if(!f.plan)return
+  await f.store.save(f.plan,{...options,memory:true})
+  // Construct a v0.11.3 envelope using only this fixture's temporary profile.
+  const {data}=JSON.parse(await readFile(f.file,'utf8'))
+  const old={summary:'首次付款后不能取消订单。',tests:['test_orders'],at:new Date().toISOString()}
+  data.entries=[old]
+  const {dev,ino}=await stat(f.dir)
+  const mac=createHmac('sha256',await readFile(f.key)).update(JSON.stringify([f.dir,dev,ino,data])).digest('hex')
+  const raw=JSON.stringify({data,mac})
+  await writeFile(f.file,raw)
+  const initial=await f.store.rules(f.plan)
+  const next=trustStore(f.profile)
+  const {checked,persistComparison}=await next.restore(f.root,f.tree,options)
+  t.after(()=>revokeFramework(checked))
+  assert.equal(persistComparison,false)
+  assert.deepEqual(await next.memories(checked),[old])
+  assert.deepEqual(await next.rules(checked),initial)
+  assert.equal(await readFile(f.file,'utf8'),raw)
+  assert.equal(initial.items[0].source,'auto')
+  assert.equal(initial.items[0].evidenced,true)
+  const changed=await next.changeRule(checked,ruleOp(initial,'edit',{summary:'首次付款后一天内可取消订单。'}))
+  assert.equal(changed.items[0].id,initial.items[0].id)
+  assert.equal(changed.items[0].at,old.at)
+  assert.equal(changed.items[0].history[0].summary,old.summary)
+  assert.deepEqual(changed.items[0].tests,old.tests)
+  assert.equal(changed.items[0].evidenced,false)
+  assert.deepEqual((await next.memories(checked))[0].tests,[])
+  assert.deepEqual(await f.store.rules(f.plan),changed)
+})
+
+test('达到上限拒绝新增，已停用、已确认和手工修改的规则均保留',async t=>{
+  const f=await fixture(t)
+  if(!f.plan)return
+  const {store,plan}=f
+  await store.save(plan,memoryGrant)
+  let state=await store.rules(plan)
+  const change=async(action,fields)=>store.changeRule(plan,ruleOp(state,action,fields))
+  state=await change('add',{summary:'不可丢弃的规则。'})
+  state=await change('edit',{summary:'修订后不可丢弃的规则。'})
+  state=await change('confirm')
+  state=await change('disable')
+  const first=state.items[0]
+  for(let i=1;i<state.limit;i++)state=await change('add',{summary:'订单分类'+i+'可退货。'})
+  await assert.rejects(change('add',{summary:'超过容量的规则。'}),/容量限制/)
+  assert.equal(state.items.length,100)
+  assert.deepEqual((await store.rules(plan)).items.at(-1),first)
+  state=await change('delete')
+  state=await change('add',{summary:'腾出容量后可新增。'})
+  assert.deepEqual((await store.rules(plan)).items.at(-1),first)
+})
+
+test('只允许手工绑定经核对的通过用例，过期或缺失报告、歧义、复用、迟到写入均无效',{skip:!tools.pytest},async t=>{
+  const f=await fixture(t)
+  const {store,plan}=f
+  await f.write(testFile,`import pytest
+def test_orders(): assert True
+def test_unused(): pytest.skip()
+class TestRefund:
+    def test_repeat(self): assert True
+class TestOrders:
+    def test_repeat(self): assert True
+`)
+  await store.save(plan,memoryGrant)
+  let state=await store.rules(plan)
+  const change=(action,fields)=>store.changeRule(plan,ruleOp(state,action,fields))
+  const bind=names=>change('bind',{tests:names})
+  state=await change('add',{summary:'不允许重复下单。'})
+  await assert.rejects(bind(['test_orders']),/通过报告/)
+  assert.ok(await store.remember(plan,await runFramework(plan)))
+  const prior=await readFile(f.file,'utf8')
+  for(const names of [['test_unused'],['test_unknown'],['test_repeat'],['test_orders','test_orders()'],[]]){
+    await assert.rejects(bind(names),{code:'RULE_ERROR'})
+  }
+  assert.equal(await readFile(f.file,'utf8'),prior)
+  const pending=bind(['test_orders'])
+  state=await change('confirm')
+  await assert.rejects(pending,/已更新/)
+  assert.deepEqual(state,await store.rules(plan))
+  state=await bind(['test_orders()'])
+  assert.equal(state.items[0].evidenced,true)
+  assert.deepEqual(state.items[0].tests,['test_orders'])
+  state=await change('add',{summary:'允许未支付订单作废。'})
+  await assert.rejects(bind(['test_orders']),/已关联其他规则/)
+  state=await store.changeRule(plan,ruleOp(state,'unbind',{},state.items[1]))
+  assert.equal(state.items[0].evidenced,false)
+  assert.deepEqual(state.items[0].tests,[])
+  assert.deepEqual(state.items[0].history[0].tests,['test_orders'])
+  await f.write('orders.py','changed=True')
+  await assert.rejects(bind(['test_orders']),/通过报告/)
+  await rm(join(f.root,'orders.py'))
+  await f.write(testFile,'def test_orders(): assert False')
+  assert.equal(await store.remember(plan,await runFramework(plan)),false)
+  await assert.rejects(bind(['test_orders']),/通过报告/)
+  await f.write(testFile,tests)
+  assert.ok(await store.remember(plan,await runFramework(plan)))
+  await f.write(plan.reportPath,'<testsuite/>')
+  await assert.rejects(bind(['test_orders']),/通过报告/)
+  assert.deepEqual(state,await store.rules(plan))
+})
+
+test('停用的摘要不会自动复活，同一用例不能被新摘要挪用，修改后的旧摘要也不能写回',{skip:!tools.pytest},async t=>{
+  const f=await fixture(t)
+  const {store,plan}=f
+  await f.write(testFile,tests+'\ndef test_second(): assert True\n')
+  await store.save(plan,memoryGrant)
+  const entry={summary:'逾期后不可退款。',tests:['test_orders']}
+  const run=async()=>{
+    const receipt=await runFramework(plan)
+    assert.ok(await store.remember(plan,receipt))
+    return receipt
+  }
+  assert.ok(await store.record(plan,await run(),entry))
+  const added=await store.rules(plan)
+  const off=await store.changeRule(plan,ruleOp(added,'disable'))
+  const after=await run()
+  assert.equal(await store.record(plan,after,{summary:'逾期后不可退款',tests:['test_second']}),false)
+  assert.equal(await store.record(plan,after,{summary:'订单可以取消。',tests:['test_orders()']}),false)
+  assert.deepEqual(await store.memories(plan),[])
+  const edit=await store.changeRule(plan,ruleOp(off,'edit',{summary:'订单逾期一周后不可退款。'}))
+  assert.equal(await store.record(plan,await run(),{summary:entry.summary,tests:['test_second']}),false)
+  assert.deepEqual(await store.rules(plan),edit)
 })

@@ -1,12 +1,33 @@
 // A project grant belongs to the native process. A separate review is created
 // from each clean suite, so a repair allowance can never carry to another task.
+import {validMethod} from './trust.mjs'
 import {validOrigin} from '../tracker/bridge.mjs'
 import {demand} from './demand.mjs'
 import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
-export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,reviewer=null}){
+export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,persistComparison=false,reviewer=null}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
- let history=[],memoryNotice='',compare=false
+ const history=[],rules=[]
+ persistComparison=persistComparison===true&&source==='codex'&&(independent||memory)
+ let memoryNotice='',compare=persistComparison,editing=false
+ function populate(library){
+  rules.splice(0,rules.length,...library.items)
+  history.splice(0,history.length,...rules.filter(r=>r.enabled).map(r=>({
+   summary:r.summary,tests:r.evidenced?[...r.tests]:[],at:r.at
+  })))
+ }
+ function catalog(library){
+  const candidates=[],seen=new Map()
+  if(ready&&latest){
+   for(const row of suiteOf(latest).rows){
+    if(!validMethod(row.name))continue
+    const key=row.name.replace(/\(\)$/,'')
+    seen.set(key,!seen.has(key)&&row.status==='pass')
+   }
+   for(const [name,ok] of seen)if(ok)candidates.push(name)
+  }
+  return {...library,candidates:candidates.sort()}
+ }
  const sessions=new Set(),seen=new Set(),ignored=new Set(),turns=new Set()
  const limit=(set,key)=>{set.add(key);if(set.size>240)set.delete(set.values().next().value)}
  // Optional sender notices are inert. They never create a turn, authorize
@@ -30,7 +51,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,independent,memory,compare,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -63,8 +84,9 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    memoryNotice=''
    try{
     if(entry&&!await store.record(checked,receipt,entry))memoryNotice='本轮没有符合条件的新记忆。'
-    history=await store.memories(checked)
-   }catch{history=[];memoryNotice='项目记忆不可用，已跳过。'}
+    if(store.rules)populate(await store.rules(checked))
+    else history.splice(0,history.length,...await store.memories(checked))
+   }catch{history.length=rules.length=0;memoryNotice='项目规则不可用，已跳过。'}
    if(!alive()||id!==serial)return
   }
   latest=receipt
@@ -77,7 +99,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    return reviewer({...input,executable})
   }:null
   let round
-  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,memories:history,rememberRules:memory,
+  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,rules:store.rules?rules:history,memories:history,rememberRules:memory,
    valid:()=>alive()&&id===serial,refresh,started:session=>sessions.has(session),
    run:async (snapshot,roundId)=>{
     if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')
@@ -103,7 +125,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
     {cached:!!receipt.cached,snapshot:receipt.snapshot,total:counts.total,skipped:counts.skipped})
  }
  async function begin(useExisting=true){
-  if(!alive()||reloading||current&&!current.dormant())return
+  if(!alive()||editing||reloading||current&&!current.dormant())return
   clearTurns();serial++;current=null;ready=false
   const token=serial
   tell('preparing','正在核对工程、测试环境和上一次通过记录。')
@@ -127,7 +149,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  // already being checked, never for a client that only sent a preflight.
  function receiveOrigin(event,turn){
   const active=current
-  // Recovery is opt-in for this open project only. Even after confirmation
+  // Recovery requires explicit opt-in for this project. Even after confirmation
   // it accepts a digest, never a pre-start raw prompt or a new privilege.
   const hashOnly=event.type==='compare'
   const eligible=()=>source==='codex'&&event.taskId&&(hashOnly?compare:sessions.has(event.sessionId))&&alive()&&
@@ -180,6 +202,13 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  async function feedback(event){
   if(!alive()||event.source!==source||event.worktree!==checked.worktree||!event.sessionId)return null
   const turn=event.taskId?JSON.stringify([event.sessionId,event.taskId]):event.sessionId
+  if(editing)return null
+  if(event.type==='compare'&&event.probe&&reloading&&persistComparison&&compare){
+   // Leave time for a fresh connection check inside the 2400 ms probe budget.
+   let timer
+   try{await Promise.race([reloading,new Promise(resolve=>{timer=setTimeout(resolve,1250)})])}
+   finally{clearTimeout(timer)}
+  }
   if(event.type==='origin'||event.type==='compare')return receiveOrigin(event,turn)
   if(event.type==='prompt'||event.type==='error')forget(turn)
   if(event.type==='error')limit(ignored,turn)
@@ -206,9 +235,9 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   try{
    const receipt=key&&origins.get(turn)
    if(receipt&&!receipt.probe&&!await receipt.ready)return null
-   if(!alive()||active!==current||(key&&ignored.has(turn)))return null
+   if(editing||!alive()||active!==current||(key&&ignored.has(turn)))return null
    const connected=await checkConnection()
-   if(!alive()||active!==current||(key&&ignored.has(turn)))return null
+   if(editing||!alive()||active!==current||(key&&ignored.has(turn)))return null
    if(!connected){
     current=null;serial++;abort();hold('通知配置已更改，请核对后重新授权。')
     return null
@@ -243,17 +272,36 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot})
    return true
   },
+  async library(action,payload){
+   if(!memory||!alive()||controller.busy()||pending.size||origins.size||turns.size)return null
+   editing=true
+   try{
+    let library
+    if(action==='rules')library=await store.rules(checked)
+    else if(action==='changeRule')library=await store.changeRule(checked,payload)
+    else if(action==='clearMemory'&&typeof payload?.libraryVersion==='string'&&await store.clearMemories(checked,payload.libraryVersion)){
+     library=await store.rules(checked)
+    }
+    if(!library||!alive())return null
+    populate(library)
+    if(action!=='rules'&&last){
+     memoryNotice=''
+     tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot,cached:last.cached})
+    }
+    return catalog(library)
+   }finally{editing=false}
+  },
   async clearMemory(){
    if(!memory||controller.busy()||!alive())return false
    const was=current
    if(!await store.clearMemories(checked)||!alive())return false
-   history.length=0
+   history.length=rules.length=0
    if(was===current&&last)tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot})
    return true
   },
   history:()=>history.map(r=>({...r,tests:[...r.tests]})),
   begin,feedback,observe:state=>current?.observe(state),
-  status:()=>last,stopRound:()=>current?.stop(),busy:()=>!!reloading||!!(current&&!current.dormant()),
+  status:()=>last,stopRound:()=>current?.stop(),busy:()=>editing||!!reloading||!!(current&&!current.dormant()),
   stop:()=>{clearTurns();closed=true;serial++;current?.stop();current=null;abort();ready=false}
  }
  return controller

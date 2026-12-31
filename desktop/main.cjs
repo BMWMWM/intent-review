@@ -179,7 +179,7 @@ async function initiate(checked,profile,config,reuse){
  const owner=plan
  if(owner?.checked!==checked)return false
  const valid=()=>!quitting&&tracker&&watch?.identity===tree&&!watch.paused&&plan===owner&&mine===epoch
- const mode=automaticProject({checked,store,source:profile.source,allowRepair:profile.allowRepair,independent:profile.independent===true,memory:profile.memory===true,reviewer:runReviewer,valid,
+ const mode=automaticProject({checked,store,source:profile.source,allowRepair:profile.allowRepair,independent:profile.independent===true,memory:profile.memory===true,persistComparison:profile.persistComparison===true,reviewer:runReviewer,valid,
   refresh:()=>tracker?.refresh(),run:(revision,operator,roundId)=>runChecks(tree,revision,true,operator,roundId),
   checkConnection:async()=>{
    if(!valid())return false
@@ -243,10 +243,10 @@ async function openWorkspace(root,background=false){
  if(mine!==epoch)return {cancel:true}
  return {ok:true,worktree:identity.worktree}
 }
-async function canWake(project){
+async function canWake(project,comparison=false){
  if(!isMac||!code||!app.isPackaged||closedProjects.has(project.worktree)||!live?.allows(project.worktree))return false
  const record=await (await grants()).lookup(project.worktree)
- if(!record||record.source!=='codex')return false
+ if(!record||record.source!=='codex'||comparison&&record.persistComparison!==true)return false
  const {remembered}=await importFile('desktop/connections.mjs')
  return (await remembered(project.root,project.worktree,cliCommand(),app.getPath('userData'))).includes('codex')
 }
@@ -430,7 +430,7 @@ function initIPC(){
   if(r.canceled||quitting||current!==epoch||service?.busy())return {cancel:true}
   return openWorkspace(r.filePaths[0])
  })
- handle('auto-control',async(tree,action)=>{
+ handle('auto-control',async(tree,action,payload)=>{
   if(!tracker||watch?.identity!==tree||watch.paused||runnerBusy)return {ok:false,error:'请先恢复当前项目。'}
   if(action==='forget'){
    const store=await grants()
@@ -453,10 +453,14 @@ function initIPC(){
    }
    return mode.setComparison(enable)?{ok:true}:{ok:false,error:'请等待本轮结束并确认项目已就绪。'}
   }
-  if(action==='memories')return {ok:true,items:mode.history()}
-  if(action==='clear-memories'&&!mode.busy()){
-   try{if(await mode.clearMemory())return {ok:true}}catch{}
-   return {ok:false,error:'清除记忆未完成，请检查项目授权。'}
+  if(['rules','changeRule','clearMemory'].includes(action)){
+   try{
+    const library=await mode.library(action,payload)
+    if(library&&watch?.identity===tree&&plan?.mode===mode)return {ok:true,library}
+   }catch(e){
+    return {ok:false,error:e.code==='RULE_ERROR'?e.message:'未能更新规则，请刷新规则库并核对摘要和用例。'}
+   }
+   return {ok:false,error:'请等本轮结束，确认本项目已开启业务规则库。'}
   }
   if(action==='rebuild'&&!mode.busy()){void mode.begin(false);return {ok:true}}
   if(action==='cancel'){mode.stopRound();return {ok:true}}
@@ -530,6 +534,7 @@ function initIPC(){
   const repair=persistent&&automaticOptions.allowRepair===true
   const independent=persistent&&automaticOptions.independent===true
   const memory=persistent&&automaticOptions.memory===true
+  const persistComparison=(memory||independent)&&automaticOptions.persistComparison===true
   const labels={maven:'Maven',gradle:'Gradle',pytest:'pytest'}
   if(!Object.hasOwn(labels,kind)||!tracker||watch?.identity!==tree||watch.paused||runnerBusy||execution)return {ok:false,error:'请先打开工程并等候当前测试结束。'}
   const mine=epoch,version=grantVersion,root=watch.root
@@ -539,7 +544,7 @@ function initIPC(){
    const config=persistent?await eligibility(tree):null
    const reviewerPath=independent?await (await importFile('desktop/reviewer.mjs')).findReviewer():''
    if(independent&&!reviewerPath)return {ok:false,error:'找不到已安装的 Codex 可执行程序，请检查桌面版或关闭独立审查。'}
-   const settings={...config,allowRepair:repair,independent,memory,reviewerPath}
+   const settings={...config,allowRepair:repair,independent,memory,persistComparison,reviewerPath}
    if(!same())return {cancel:true}
    if(persistent&&!config)return {ok:false,error:'请先更新并审核 Codex 的自动验收通知配置。'}
    const {prepareFramework}=await importFile('desktop/framework.mjs')
@@ -559,7 +564,7 @@ function initIPC(){
    if(!same()||checked.worktree!==tree)return {cancel:true}
    const approval=await dialog.showMessageBox(win,{type:'warning',title:'授权工程测试',defaultId:1,cancelId:1,noLink:true,
     message:persistent?'允许此项目以后自动验收？':'允许本次会话运行 '+labels[kind]+' 工程测试？',
-    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}${independent?'\n独立审查　'+reviewerPath+'\n每轮最多一次，使用本机 Codex 登录与额度。已核对的业务文字、相关源码、测试片段及启用的历史摘要会发给 Codex 的模型服务。只读临时会话，不执行项目命令。':''}${persistent?(memory?'\n业务记忆　仅本机保存最近二十条通过记录的摘要、方法名与时间，供后续核对。':'\n业务记忆关闭。确认后清除本项目原有业务记忆。'):''}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n${persistent?'保存到本机。今后打开同一项目或收到该项目的 Codex 启动与提交事件时可自动唤醒助手，核对环境后恢复测试授权，必要时自动重建基准。每次开发任务可请原会话补写测试。'+(repair?'新增测试失败时，会向原会话反馈用例名并请求一次业务修复。':'仅补测，不请求修复。')+'配置或运行环境变更时停止恢复，可在自动验收设置中撤销。':'暂停、切换项目、退出或发现构建配置变化时停止授权。'}`,
+    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}${independent?'\n独立审查　'+reviewerPath+'\n每轮最多一次，使用本机 Codex 登录与额度。已核对的业务文字、相关源码、测试片段及启用的历史摘要会发给 Codex 的模型服务。只读临时会话，不执行项目命令。':''}${persistent?(memory?'\n业务规则库　仅本机保存最多一百条规则及关联用例名、时间和最近五版历史。':'\n业务记忆关闭。确认后清除本项目原有业务记忆。'):''}${persistComparison?'\n跨会话自动恢复　重启后仍允许已接入的发送工具用本项目和轮次的指纹唤醒助手并核对引文。仅在匹配后使用已授权的审查和规则记录能力，不读取历史对话。':''}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n${persistent?'保存到本机。今后打开同一项目或收到该项目的 Codex 启动与提交事件时可自动唤醒助手，核对环境后恢复测试授权，必要时自动重建基准。每次开发任务可请原会话补写测试。'+(repair?'新增测试失败时，会向原会话反馈用例名并请求一次业务修复。':'仅补测，不请求修复。')+'配置或运行环境变更时停止恢复，可在自动验收设置中撤销。':'暂停、切换项目、退出或发现构建配置变化时停止授权。'}`,
     buttons:[persistent?(repair?'允许自动验收和修复':'允许自动补测'):'允许工程测试','取消']})
    if(approval.response!==0||!same())return {cancel:true}
    const state=await tracker.refresh()
@@ -738,7 +743,7 @@ async function boot(){
  const index=process.argv.indexOf('--bridge')
  if(code&&index>=0){
    const {runCli}=await importFile('tracker/cli.mjs')
-   return app.exit(await runCli(process.argv.slice(index+1),{canWake,wake}))
+   return app.exit(await runCli(process.argv.slice(index+1),{canWake,wake,canWakeComparison:project=>canWake(project,true)}))
  }
  const launch=process.argv.indexOf('--trusted-workspace')
  const target=code&&app.isPackaged&&launch>0?process.argv[launch+1]:''
