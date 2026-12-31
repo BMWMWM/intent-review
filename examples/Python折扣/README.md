@@ -2,7 +2,7 @@
 
 订单满 100 元立减 20 元，不满 100 元按原价支付。括号里是订单金额，返回值是实际应付金额，单位都是元。此练习使用单文件测试，无需接入开发工具。运行授权只限本轮。如需尝试按项目开启 Codex 自动验收，请使用合集中的 Maven 阶梯折扣或 Gradle 配送费。
 
-1. 准备好本机 Python 3，用[编程验收助手 v0.16.0](https://github.com/BMWMWM/intent-review/releases/tag/v0.16.0)单独打开含 `discount.py` 的练习副本。点 **添加要求**，粘贴下面三行。
+1. 准备好本机 Python 3，用[编程验收助手 v0.16.1](https://github.com/BMWMWM/intent-review/releases/tag/v0.16.1)单独打开含 `discount.py` 的练习副本。点 **添加要求**，粘贴下面三行。
 
 ```text
 discount.py 的 payable(99) 应返回 99
