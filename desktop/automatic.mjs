@@ -1,15 +1,17 @@
 // A project grant belongs to the native process. A separate review is created
 // from each clean suite, so a repair allowance can never carry to another task.
 import {reviewFailure} from './reviewer.mjs'
+import {isolatedEnvironment} from './framework.mjs'
 import {validMethod} from './trust.mjs'
 import {validOrigin} from '../tracker/bridge.mjs'
 import {demand} from './demand.mjs'
 import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
-export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,persistComparison=false,reviewer=null,planning=false,planner=null}){
+export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,persistComparison=false,reviewer=null,planning=false,planner=null,isolation=null}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
  const history=[],rules=[]
  planning=planning===true&&independent===true&&source==='codex'&&typeof planner==='function'
+ const isolated=!!(isolation&&planning&&checked.kind==='maven')
  let probe=null
  persistComparison=persistComparison===true&&source==='codex'&&(independent||memory)
  let memoryNotice='',compare=persistComparison,editing=false
@@ -55,7 +57,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,planning,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,planning,isolated,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -94,9 +96,9 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    if(!alive()||id!==serial)return
   }
   latest=receipt
-  const invoke=async (input,model)=>{
+  const invoke=async (input,model,forTest=false)=>{
    if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
-   const executable=await store.reviewer(checked).catch(()=>null)
+   const executable=await store.reviewer(checked,forTest).catch(()=>null)
    if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
    const current=await refresh()
    if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw reviewFailure('permission')
@@ -104,8 +106,23 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }
   const consult=independent?input=>invoke(input,reviewer):null
   const planBefore=planning?input=>invoke(input,planner):null
+  const independentTest=isolated?{
+   write:input=>invoke(input,isolation.author,true),parse:isolation.parse,
+   async execute({receipt,signal,...job}){
+    const check=async()=>{
+     if(!alive()||signal.aborted||id!==serial||!await checkConnection()||!await store.reviewer(checked,true)||
+       !alive()||signal.aborted||id!==serial)throw Error()
+    }
+    await check()
+    const inputs=await isolatedEnvironment(checked,receipt)
+    await check()
+    const outcome=await isolation.execute({...inputs,...job,signal})
+    await check()
+    return outcome
+   }
+  }:null
   let round
-  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,planBefore,rules:store.rules?rules:history,memories:history,rememberRules:memory,
+  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,planBefore,independentTest,rules:store.rules?rules:history,memories:history,rememberRules:memory,
    valid:()=>alive()&&id===serial,refresh,started:session=>sessions.has(session),
    run:async (snapshot,roundId)=>{
     if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')

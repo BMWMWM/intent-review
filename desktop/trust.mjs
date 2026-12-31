@@ -239,6 +239,7 @@ function binding({source,revision,command}={}) {
 function validateFeatures(record) {
   if(record.independent!==undefined&&typeof record.independent!=='boolean'||
      record.memory!==undefined&&typeof record.memory!=='boolean'||
+     record.isolated!==undefined&&(typeof record.isolated!=='boolean'||record.isolated&&(!record.planning||record.kind!=='maven'))||
      record.planning!==undefined&&(typeof record.planning!=='boolean'||record.planning&&!record.independent)||
      record.persistComparison!==undefined&&typeof record.persistComparison!=='boolean'||
      record.persistComparison&&(record.source!=='codex'||!(record.independent||record.memory)))invalid()
@@ -261,8 +262,8 @@ function validateFeatures(record) {
 }
 
 function metadata({worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,
-  independent=false,memory=false,planning=false,persistComparison=false,reviewerPath=''}) {
-  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,planning,persistComparison,reviewerPath}
+  independent=false,memory=false,planning=false,isolated=false,persistComparison=false,reviewerPath=''}) {
+  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,planning,isolated,persistComparison,reviewerPath}
 }
 
 // Summaries are data, not trusted instructions. Never persist the original
@@ -372,9 +373,9 @@ export function trustStore(userData) {
     return record?metadata(record):null
   }
   async function save(checked,options) {
-    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,planning=false,persistComparison=false,reviewerPath=''}=options
-    if(![allowRepair,independent,memory,planning,persistComparison].every(v=>typeof v==='boolean')||
-       planning&&!independent||persistComparison&&(source!=='codex'||!(independent||memory))||
+    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,planning=false,isolated=false,persistComparison=false,reviewerPath=''}=options
+    if(![allowRepair,independent,memory,planning,isolated,persistComparison].every(v=>typeof v==='boolean')||
+       isolated&&(!planning||checked.kind!=='maven'||process.platform!=='darwin')||planning&&!independent||persistComparison&&(source!=='codex'||!(independent||memory))||
        independent&&source!=='codex'||!independent&&reviewerPath!=='')changed()
     const tree=checked?.worktree
     const version=versions.get(tree),prior=disk.get(tree)
@@ -385,6 +386,7 @@ export function trustStore(userData) {
     const {worktree,kind,entry,reportPath,runtimePath,runtimeLabel}=checked
     const record={schema:1,id:randomUUID(),worktree,kind,entry,reportPath,runtimePath,runtimeLabel,java,
       source,allowRepair,binding:key,signature,tests,saved:Date.now(),baseline:null,
+      ...(isolated?{isolated:true}:{}),
       ...(planning?{planning:true}:{}),
       ...(persistComparison?{persistComparison:true}:{}),
       ...(independent?{independent,reviewerPath,reviewerSignature}:{}),
@@ -454,10 +456,10 @@ export function trustStore(userData) {
       return passing(result)?result:null
     }catch{return null}
   }
-  async function reviewer(checked) {
+  async function reviewer(checked,needsIsolation=false) {
     try{
       const record=current(checked)
-      if(!record.independent)return null
+      if(!record.independent||needsIsolation&&!record.isolated)return null
       await inspect(checked,record)
       const signature=await reviewerEvidence(checked,record.reviewerPath)
       if(signature!==record.reviewerSignature)return null

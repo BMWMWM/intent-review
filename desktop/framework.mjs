@@ -399,7 +399,33 @@ export function attachTrust(plan,onStart) {
 
 // The runner alone attaches verified application frames to this in-memory
 // result. Never recover this privilege from persisted or supplied JUnit XML.
-const errorProofs=new WeakMap()
+const errorProofs=new WeakMap(),classpaths=new WeakMap()
+
+// Only consider jars actually present on this invocation's classpath and
+// inside its private grant cache. Neither a user-supplied report nor a
+// previous run can select files from the host or the user's Maven repository.
+export async function isolatedEnvironment(plan,receipt){
+ const ctx=plans.get(plan)
+ if(!mac||plan.kind!=='maven'||!ctx?.cache||!isLiveReceipt(plan,receipt)||!receipt.confirmedVersion)changed()
+ const value=classpaths.get(receipt)
+ if(typeof value!=='string'||!value||value.length>65536)changed()
+ const proof=await frameworkEvidence(plan)
+ if(proof.state.snapshot!==receipt.snapshot||!proof.java?.file)changed()
+ await checkCache(ctx.cache)
+ const dependencies=[]
+ for(const item of value.split(path.delimiter)){
+  if(!item)continue
+  if([path.join(plan.root,'target','classes'),path.join(plan.root,'target','test-classes')].includes(item))continue
+  if(!item.endsWith('.jar')||!path.isAbsolute(item)||path.normalize(item)!==item||
+     !inside(ctx.cache.dir,item)||await realpath(item)!==item||dependencies.length>=80)changed()
+  const s=await lstat(item)
+  if(!s.isFile()||s.nlink!==1)changed()
+  if(!dependencies.includes(item))dependencies.push(item)
+ }
+ await checkCache(ctx.cache)
+ if(!isLiveReceipt(plan,receipt))changed()
+ return {project:ctx.project,java:proof.java.file,state:proof.state,dependencies}
+}
 export function verifiedExceptions(receipt){
  const item=errorProofs.get(receipt)
  if(!item||!isLiveReceipt(item.plan,receipt)||item.xml!==receipt.report?.xml)return new Set()
@@ -469,7 +495,12 @@ async function runOnce(plan,context,signal,timeoutMs) {
     guard()
     if(kind==='gradle')await moveModules(context,home,true)
     if(context.cache)await checkCache(context.cache)
-    const collected=await collectReports(root,kind,started,{...options,before,exitCode,endedAtMs,sourceFiles:first.files})
+    let classpath
+    const onClasspath=value=>{
+     if(classpath===undefined)classpath=value
+     else if(value!==classpath)classpath=null
+    }
+    const collected=await collectReports(root,kind,started,{...options,before,exitCode,endedAtMs,sourceFiles:first.files,onClasspath})
     const after=await validate(plan,context,guard)
     guard()
     const report=collected?await publish(project,plan,prior,collected.xml,guard):null
@@ -480,6 +511,7 @@ async function runOnce(plan,context,signal,timeoutMs) {
       exitCode!==0?'测试未通过，请核对失败用例。':''
     const receipt={ok:!error,error,exitCode,report,worktree,confirmedVersion,complete:confirmedVersion,
       snapshot:first.snapshot,files:first.files,startedAt:new Date(started).toISOString(),at:new Date(endedAtMs).toISOString()}
+    if(kind==='maven'&&confirmedVersion&&classpath)classpaths.set(receipt,classpath)
     if(confirmedVersion&&exitCode===1){
      const ids=verifiedErrors(collected)
      if(ids.size)errorProofs.set(receipt,{plan,ids,xml:report.xml})

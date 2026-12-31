@@ -594,7 +594,7 @@ function autoBar(){
  <div class="actions">${a.phase==='attention'?btn('autoRetry','重新检查','rotate-cw','tiny soft'):''}${a.phase==='invalid'?btn('autoSetup','重新授权','plug','tiny primary'):''}${btn('autoManage','自动验收设置','settings-2','tiny soft')}</div></div>`
 }
 function memoryLabel(a){
- const lines=[a.planning?'开发前独立规划已开启':'',a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.persistComparison?'跨会话自动恢复已开启':'',a.memoryNotice].filter(Boolean)
+ const lines=[a.isolated?'独立隔离测试已开启':'',a.planning?'开发前独立规划已开启':'',a.independent?'独立 AI 审查已开启':'',a.memory?'已记住 '+Number(a.memoryCount||0)+' 条业务规则':'',a.compare?'旧会话核对已开启':'',a.persistComparison?'跨会话自动恢复已开启':'',a.memoryNotice].filter(Boolean)
  return lines.length?`<small>${safe(lines.join(' · '))}</small>`:''
 }
 async function showMemories(){
@@ -756,36 +756,43 @@ async function setupAuto(change=false){
  <label class="checkline"><input id="autoRepair" type="checkbox"><span>允许新增用例失败时，反馈用例名并请原会话修复一次。每轮最多一次，不允许改动测试。</span></label>
  <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　开发后审查一次，临时连接失败可在时限内重连一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
  <label class="checkline"><input id="autoPlanning" type="checkbox" disabled><span><b>开发前独立规划</b>　需先开启独立审查。每轮额外调用一次 Codex，以原文和可核对的历史规则拟定场景，不提前提示开发会话。提交时可能等待约一分钟。开启跨会话恢复后，也允许接入的发送工具提前提交本轮原文。</span></label>
+ <label class="checkline"><input id="autoIsolated" type="checkbox" disabled><span><b>独立隔离测试</b>　仅限 Mac 上的单模块 Maven 工程。开启开发前规划后，额外调用 Codex 根据项目公开接口编写独立断言。系统沙箱内编译运行，不把测试写入工程。允许修复时，复现的失败会反馈给原会话。</span></label>
  <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务规则库</b>　在本机保存最多 100 条规则、关联用例名、时间和最近 5 版历史。可手动维护。关闭后重新授权将清空本项目规则库。</span></label>
  <label class="checkline"><input id="autoPersistComparison" type="checkbox" disabled><span><b>跨会话自动恢复</b>　需先开启独立审查或规则库。重启后仍允许转交工具用本轮指纹唤醒助手，核对本项目的会话引文。不会读取历史消息。</span></label>
  <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
  <div class="actions prefsActions">${btn('setupDefault','使用默认环境开启','play','primary')}${btn('setupDirectory','选择安装目录','folder-open','soft')}${btn('setupFile','选择可执行文件','','link')}</div></div>`)
  if(change){
+  if($('#autoTool')&&choices.includes(projectMode.kind))$('#autoTool').value=projectMode.kind
   $('#autoRepair').checked=!!projectMode.allowRepair
   $('#autoIndependent').checked=!!projectMode.independent
   $('#autoMemory').checked=!!projectMode.memory
   $('#autoPlanning').checked=!!projectMode.planning
+  $('#autoIsolated').checked=!!projectMode.isolated
   $('#autoPersistComparison').checked=!!projectMode.persistComparison
  }
  const updateComparison=()=>{
   const plan=$('#autoPlanning')
   plan.disabled=!$('#autoIndependent').checked
   if(plan.disabled)plan.checked=false
+  const isolate=$('#autoIsolated')
+  isolate.disabled=!plan.checked||($('#autoTool')?.value||choices[0])!=='maven'
+  if(isolate.disabled)isolate.checked=false
   const option=$('#autoPersistComparison')
   option.disabled=!$('#autoIndependent').checked&&!$('#autoMemory').checked
   if(option.disabled)option.checked=false
  }
- $('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
+ $('#autoPlanning').onchange=$('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
  updateComparison()
  const kind=()=>$('#autoTool')?.value||choices[0]
  const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
- if($('#autoTool'))$('#autoTool').onchange=update
+ if($('#autoTool'))$('#autoTool').onchange=()=>{updateComparison();update()}
  update()
  let linked=!!connected,longPrompt=!!client.planningReady
  const launch=async custom=>{
   if(settingUp||!panel.open||project?.worktree!==tree)return
   const repair=$('#autoRepair').checked,k=kind(),independent=$('#autoIndependent').checked,memory=$('#autoMemory').checked
   const planning=independent&&$('#autoPlanning').checked
+  const isolated=planning&&k==='maven'&&$('#autoIsolated').checked
   const persistComparison=(independent||memory)&&$('#autoPersistComparison').checked
   settingUp=true
   try{
@@ -796,7 +803,7 @@ async function setupAuto(change=false){
     linked=true;longPrompt=longPrompt||planning
     if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
    }
-   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning})
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning,isolated})
    if(answer.cancel||tree!==project?.worktree)return
    if(!answer.ok)return hint(answer.error)
    close();go('tasks')
@@ -811,8 +818,8 @@ async function setupAuto(change=false){
 
 
 let relay=null,approvedBase=null
-const relayTitles={planning:'正在拟定独立验收方案',prepared:'开发前方案已生成',checking:'正在独立审查',armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
-const relayActive=()=>relay&&['armed','planning','prepared','writing','testing','checking','repair','retesting'].includes(relay.phase)
+const relayTitles={isolating:'正在独立隔离测试',planning:'正在拟定独立验收方案',prepared:'开发前方案已生成',checking:'正在独立审查',armed:'等待开发任务',writing:'正在分析和补测',testing:'正在验证新增用例',repair:'已反馈，等待修复',retesting:'正在独立复验',complete:'协作验收通过',review:'协作需要核对',stopped:'协作已停止'}
+const relayActive=()=>relay&&['armed','planning','prepared','writing','testing','checking','isolating','repair','retesting'].includes(relay.phase)
 const relaySources=()=>['codex','claude'].filter(k=>project?.sources.includes(k))
 function requestLabel(request){
  if(request?.origin==='sender'){
@@ -823,6 +830,27 @@ function requestLabel(request){
   return '发送端原文，未取得引文'
  }
  return request?.origin==='direct'?'提交原文':'会话引文，未核实原文'
+}
+function isolationView(){
+ const proof=relay.isolated
+ if(!proof)return ''
+ const items=proof.rows||[],before=proof.previous?.rows||[]
+ const state=item=>({pass:'通过',fail:'断言失败',error:'执行异常'}[item?.status]||'待核对')
+ const rows=items.map((item,i)=>{
+  const old=before[i]
+  const then=old?'修复前'+state(old)+(old.actual?' · 实际值 '+safe(old.actual):'')+'　':''
+  const value=item.actual?(proof.retest?'修复后实际值 ':'实际值 ')+safe(item.actual):''
+  return '<li><b class="'+(item.status==='pass'?'bound':'unresolved')+'">'+state(item)+'</b><div>'+
+   safe(item.scenario)+'<p>预期　'+safe(item.expected)+'</p><small>'+then+value+'</small></div></li>'
+ }).join('')
+ const title=proof.retest?'独立隔离复验':'独立隔离测试'
+ const counts=items.length?' · 通过 '+Number(proof.passed)+' / '+items.length:''
+ const detail=proof.total?'已生成 '+Number(proof.total)+' 项，对应方案共 '+Number(proof.planned)+' 项。':''
+ const version=proof.digest?'<small>测试摘要　'+safe(proof.digest.slice(0,12))+(proof.retest?' · 沿用修复前断言':'')+'</small>':''
+ const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+safe(proof.source)+'</code></pre></details>':''
+ return '<details class="demandAudit isolatedPanel" open><summary>'+title+counts+'</summary>'+
+  '<p>'+detail+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+
+  '<p>与工程报告分开统计。只在本轮保留，不计入项目测试总数。</p></details>'
 }
 function planView(){
  const plan=relay.plan
@@ -880,9 +908,9 @@ function relayBar(){
  if(!relay||!project||paused)return ''
  const active=relayActive()
  const order=['armed','writing','testing','repair','retesting']
- const step=['planning','prepared'].includes(relay.phase)?0:order.indexOf(relay.phase==='checking'?'testing':relay.phase)
+ const step=['planning','prepared'].includes(relay.phase)?0:order.indexOf(['checking','isolating'].includes(relay.phase)?'testing':relay.phase)
  const done=relay.phase==='complete'
- const unresolved=done&&relay.automatic&&(relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
+ const unresolved=done&&relay.automatic&&(relay.isolated&&!['pass','replayed'].includes(relay.isolated.status)||relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
  const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">
@@ -892,7 +920,7 @@ function relayBar(){
    const used=i<3||relay.repairRequested
    const state=done&&used||active&&i<step?'done':active&&i===step?'now':''
    return `<li class="${state}"><b>${i+1}</b>${t}${done&&!used?' · 无需':''}</li>`
- }).join('')}</ol>${planView()}${secondView()}${auditView()}</section>`
+ }).join('')}</ol>${isolationView()}${planView()}${secondView()}${auditView()}</section>`
 }
 function relayInfo(){
  if(!relayActive())return
@@ -937,7 +965,7 @@ function receiveReview(data){
  if(data.automatic&&projectMode&&project?.worktree===data.tree&&relay?.tag!==data.tag)relay={automatic:true,source:data.source,tag:data.tag}
  if(!relay||relay.tag!==data.tag||project?.worktree!==data.tree)return
  Object.assign(relay,{phase:data.phase,detail:data.detail,summary:data.summary||'',repairRequested:data.repairRequested,
-   request:data.request,plan:data.plan,audit:data.audit,extraRound:data.extraRound,opinion:data.opinion,impacted:data.impacted})
+   request:data.request,plan:data.plan,isolated:data.isolated,audit:data.audit,extraRound:data.extraRound,opinion:data.opinion,impacted:data.impacted})
  if(data.request&&!relay.logged){
   relay.logged=true
   if(data.request.origin==='relay')push('Codex · 会话引文，未核实原文',data.request.text,'instruction')
@@ -1125,7 +1153,7 @@ function renderDetail(r){
 function reportsView(){
  const r=currentReport()
  const top=`<div class="surface pad"><div class="row"><div><h2>运行结果</h2><small>只有版本和用例可核对时，才更新需求的验证状态。</small></div>${project?`<div class="actions">${btn('watch',project.watchReports.length?'更换跟踪报告':'跟踪项目报告','file-search','soft')}${project.watchReports.length?btn('unwatch','停止跟踪','','tiny'):''}</div>`:''}</div>`
- if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 12000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
+ if(!r)return top+`<div class="empty">${I('flask-conical')}<h3>还没有报告</h3><p>选择已有的 JUnit XML 文件，或直接拖入。每份不超过 2 MB，最多 16000 条用例。${project?'要复验，请先选择“跟踪项目报告”。':''}</p>${btn('import','选择本地报告','file-up','primary')}</div></div>`
  const issues=r.cases.filter(c=>c.state!=='无失败标记'),failed=r.cases.filter(c=>['未通过','执行错误'].includes(c.state))
  const list=issueOnly?issues:r.cases
  return top+`<div class="row sheethead"><div class="fill"><b>${safe(tLabel(r.path))}</b><small>${safe(r.kind)} · ${stamp(r.mtimeMs)} · ${r.cases.length} 条记录，${failed.length} 条失败或出错。</small></div>${pick('reportPicker',reports.slice().reverse().map(x=>[x.id,tLabel(x.path)+' · '+stamp(x.mtimeMs)]),r.id,'切换运行报告')}</div>

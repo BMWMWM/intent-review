@@ -264,6 +264,7 @@ test('默认不授予模型或记忆权限，旧记录与原有测试授权兼�
   assert.equal(meta.memory,false)
   assert.equal(meta.persistComparison,false)
   assert.equal(meta.planning,false)
+  assert.equal(meta.isolated,false)
   assert.equal(meta.reviewerPath,'')
   const raw=JSON.parse(await readFile(f.file,'utf8')).data
   for(const key of ['memory','entries','reviewerPath','independent','persistComparison'])assert.ok(!Object.hasOwn(raw,key))
@@ -272,12 +273,13 @@ test('默认不授予模型或记忆权限，旧记录与原有测试授权兼�
   assert.equal(restored.independent,false)
   assert.equal(restored.persistComparison,false)
   assert.equal(restored.planning,false)
+  assert.equal(restored.isolated,false)
   await assert.rejects(f.store.rules(f.plan),/未开启/)
   await assert.rejects(f.store.changeRule(f.plan,{action:'add'}),/未开启/)
   assert.deepEqual(await f.store.memories(f.plan),[])
   assert.equal(await f.store.reviewer(f.plan),null)
   assert.equal(await f.store.clearMemories(f.plan),false)
-  for(const opt of [{planning:true},{planning:'yes'},{independent:'true'},{memory:1},{reviewerPath:'fake'},{independent:true},
+  for(const opt of [{isolated:true},{isolated:'yes'},{planning:true},{planning:'yes'},{independent:'true'},{memory:1},{reviewerPath:'fake'},{independent:true},
     {persistComparison:true},{persistComparison:'true',memory:true},{persistComparison:true,memory:true,source:'claude'},
     {independent:true,reviewerPath:'relative'},{independent:true,reviewerPath:process.execPath,source:'claude'}]){
     await assert.rejects(f.store.save(f.plan,{...options,...opt}))
@@ -647,4 +649,24 @@ test('停用的摘要不会自动复活，同一用例不能被新摘要挪用�
   const edit=await store.changeRule(plan,ruleOp(off,'edit',{summary:'订单逾期一周后不可退款。'}))
   assert.equal(await store.record(plan,await run(),{summary:entry.summary,tests:['test_second']}),false)
   assert.deepEqual(await store.rules(plan),edit)
+})
+
+test('隔离执行仅限另行确认的 Maven 规划授权，旧授权、换项目或已撤销均不可用',{skip:process.platform!=='darwin'||!tools.maven},async t=>{
+ const f=await fixture(t,'maven')
+ const file=join(f.base,'reviewer')
+ await copyFile('/usr/bin/true',file)
+ await chmod(file,0o755)
+ const approved={...options,independent:true,planning:true,reviewerPath:await realpath(file)}
+ await f.store.save(f.plan,approved)
+ assert.equal(await f.store.reviewer(f.plan,true),null)
+ assert.equal((await f.reload()).isolated,false)
+ await assert.rejects(f.store.save(f.plan,{...approved,planning:false,isolated:true}))
+ const native=await f.store.save(f.plan,{...approved,isolated:true})
+ assert.equal(native.isolated,true)
+ assert.equal((await f.reload()).isolated,true)
+ assert.equal(await f.store.reviewer(f.plan,true),approved.reviewerPath)
+ const py=await fixture(t)
+ if(py.plan)await assert.rejects(py.store.save(py.plan,{...approved,isolated:true}))
+ await f.store.clear(f.tree)
+ assert.equal(await f.store.reviewer(f.plan,true),null)
 })

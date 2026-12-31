@@ -34,9 +34,14 @@ try{
   win.setMinimumSize(320,420)
   dialog.showOpenDialog=async()=>({canceled:false,filePaths:[project]})
   dialog.showMessageBox=async()=>({response:1})
+  win.previewGrants=[]
   for(const event of ['grant-framework','change-connection','open-review','run-checks']){
    ipcMain.removeHandler(event)
-   ipcMain.handle(event,()=>({cancel:true}))
+   ipcMain.handle(event,(_e,...args)=>{
+    if(event==='change-connection')return {ok:true}
+    if(event==='grant-framework')win.previewGrants.push(args)
+    return {cancel:true}
+   })
   }
  },project)
  const size=async width=>{
@@ -49,11 +54,30 @@ try{
  const capture=async(name,width)=>{
   if(evidence)await p.screenshot({path:path.join(evidence,name+'-'+width+'.png'),scale:'css'})
  }
+ const grant=async(kind,isolated)=>{
+  await p.click('#panel [data-act=setupDefault]')
+  const request=await app.evaluate(({BrowserWindow})=>new Promise(resolve=>{
+   const win=BrowserWindow.getAllWindows()[0],limit=Date.now()+3000
+   function get(){
+    if(win.previewGrants.length||Date.now()>limit)return resolve(win.previewGrants.shift())
+    setTimeout(get,20)
+   }
+   get()
+  }))
+  assert.ok(request)
+  assert.deepEqual(request.slice(0,3),[tree,kind,false])
+  assert.equal(request[3].isolated,isolated)
+  assert.ok(request[3].independent&&request[3].planning)
+ }
  await p.click('[data-act=startAuto]')
  await p.waitForSelector('#autoPlanning')
  for(const width of [1230,390]){
   await size(width)
   const plan=p.locator('#autoPlanning')
+  const isolate=p.locator('#autoIsolated')
+  const select=p.locator('#autoTool')
+  const inactive=async()=>assert.ok(await isolate.isDisabled()&&!await isolate.isChecked())
+  await inactive()
   assert.ok(await plan.isDisabled())
   assert.ok(!await plan.isChecked())
   await p.check('#autoMemory')
@@ -63,13 +87,30 @@ try{
   await plan.check()
   await p.check('#autoPersistComparison')
   assert.ok(await plan.isChecked())
+  await inactive()
+  await select.selectOption('maven')
+  assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
+  await isolate.check()
   await capture('settings',width)
+  await grant('maven',true)
+  await plan.uncheck()
+  await inactive()
+  await plan.check()
+  assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
+  await isolate.check()
+  await select.selectOption('pytest')
+  await inactive()
+  await grant('pytest',false)
+  await select.selectOption('maven')
+  assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
+  await isolate.check()
   await p.uncheck('#autoIndependent')
+  await inactive()
+  await select.selectOption('pytest')
   assert.ok(await plan.isDisabled()&&!await plan.isChecked())
   assert.ok(await p.locator('#autoPersistComparison').isChecked())
   await p.uncheck('#autoMemory')
   assert.ok(await p.locator('#autoPersistComparison').isDisabled())
-  const select=p.locator('#autoTool')
   await select.scrollIntoViewIfNeeded()
   if(inspect){
    const report=await p.evaluate('('+inspect+')()')
@@ -101,9 +142,17 @@ try{
   await select.selectOption('pytest')
  }
  await p.click('#panel [data-act=cancel]')
- await send('automatic',{phase:'ready',independent:true,planning:true,memory:true,allowRepair:true,
+ await send('automatic',{phase:'ready',kind:'maven',independent:true,planning:true,isolated:true,memory:true,allowRepair:true,
   detail:'已核对所有基准',runtimeLabel:'Maven',total:12,memoryCount:1})
  await p.waitForSelector('[data-act=autoManage]')
+ // Reopening a grant for Maven in a mixed project must not discard the
+ // individual isolation permission because pytest was detected first.
+ await p.click('[data-act=autoManage]')
+ await p.click('#panel [data-act=changeAuto]')
+ await p.waitForSelector('#autoIsolated')
+ assert.equal(await p.inputValue('#autoTool'),'maven')
+ assert.ok(await p.isEnabled('#autoIsolated')&&await p.isChecked('#autoIsolated'))
+ await p.click('#panel [data-act=cancel]')
  const request={text:'会员订单达到门槛时减十元。',origin:'sender',prepared:true,comparison:'same'}
  const plan={finishedAt:new Date().toISOString(),snapshot:'23a156780b'.repeat(6),historyCount:1,cases:[
   {scenario:'优惠活动期间，下单完成后再次查看同一笔订单。'.repeat(6),expected:'优惠金额只计算一次。',basis:'会员订单达到门槛',prior:0},
@@ -134,11 +183,50 @@ try{
   const overflow=await panel.evaluate(el=>[el,...el.querySelectorAll('li,li div,li small,summary')].filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+2).map(e=>[e.tagName,e.clientWidth,e.scrollWidth]))
   assert.deepEqual(overflow,[])
  }
+ // The model-supplied and program-supplied text must remain literal
+ // even inside an expanded code block. No source is compiled by this test.
+ const box=p.locator('.isolatedPanel')
+ const forged='<img id="unexpected-node" src="missing">'
+ const source='public final class Trial {\n  // </code></pre>'+forged+'\n  String value="'+'行'.repeat(180)+'";\n}'
+ const locked={total:2,planned:3,digest:'d53143af6a64'+'9'.repeat(52),source}
+ const seq={...base,tag:'isolated',plan}
+ await send('review',{...seq,phase:'isolating',isolated:{status:'waiting',detail:'独立测试已生成，等待本轮提交。',...locked}})
+ await p.getByText('Codex · 正在独立隔离测试',{exact:true}).waitFor()
+ assert.match(await box.innerText(),/已生成 2 项，对应方案共 3 项/)
+ const rows=[
+  {index:0,scenario:'优惠活动期间重复查看订单。',expected:'合计九十元。',actual:'90',status:'pass'},
+  {index:1,scenario:'退款后金额低于门槛。',expected:'应收九十九元。',actual:'89',status:'fail'}
+ ]
+ const initial={...locked,status:'fail',detail:'独立断言失败，已在全新环境用同一份测试复现。',reproduced:true,passed:1,failed:1,rows}
+ await send('review',{...seq,phase:'repair',isolated:initial,repairRequested:true})
+ await box.getByText('独立隔离测试 · 通过 1 / 2',{exact:true}).waitFor()
+ assert.deepEqual(await box.locator('li > b').allTextContents(),['通过','断言失败'])
+ assert.match(await box.locator('li').last().innerText(),/实际值 89/)
+ await send('review',{...seq,phase:'complete',repairRequested:true,isolated:{
+  ...locked,retest:true,status:'replayed',detail:'修复后已用原独立测试和相同依赖复验通过。',passed:2,failed:0,
+  rows:[rows[0],{...rows[1],status:'pass',actual:'99'}],previous:initial
+ }})
+ await box.getByText('独立隔离复验 · 通过 2 / 2',{exact:true}).waitFor()
+ assert.deepEqual(await box.locator('li > b').allTextContents(),['通过','通过'])
+ assert.match(await box.locator('li').first().innerText(),/修复前通过.*实际值 90.*修复后实际值 90/s)
+ assert.match(await box.locator('li').last().innerText(),/修复前断言失败.*实际值 89.*修复后实际值 99/s)
+ assert.match(await box.innerText(),/d53143af6a64.*沿用修复前断言/)
+ assert.match(await box.innerText(),/不计入项目测试总数/)
+ await box.locator('.isolatedCode summary').click()
+ assert.equal(await box.locator('pre code').textContent(),source)
+ assert.equal(await p.locator('#unexpected-node').count(),0)
+ for(const width of [390,1230]){
+  await size(width)
+  await box.scrollIntoViewIfNeeded()
+  await capture('isolated',width)
+  assert.ok(await box.evaluate(el=>[el,...el.querySelectorAll('li,li div,pre,summary')].every(e=>e.scrollWidth<=e.clientWidth+2)))
+ }
  await send('review',{...base,tag:'no-plan',phase:'writing',plan:{cases:[],reason:'未能完成规划。'}})
  await p.getByText('开发前方案未完成',{exact:true}).waitFor()
  assert.equal(await panel.count(),0)
+ assert.equal(await box.count(),0)
  assert.deepEqual(errors,[])
- console.log('已验证规划勾选、方案锁定、逐项对照、长文案、两种窗口宽度及失败时不沿用旧方案。')
+ console.log('已验证按技术栈授权、独立规划与复验、前后结果、源码安全显示、两种窗口宽度及失败时不沿用旧方案。')
 }finally{
  try{await app?.close()}finally{await rm(work,{recursive:true,force:true,maxRetries:4})}
 }

@@ -145,3 +145,8 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 #autoPersistComparison:disabled+span{color:var(--muted)}
 .firstRun .checkline{align-items:flex-start;display:flex;gap:9px;line-height:1.6;font-size:13px}
 .firstRun .checkline input{flex-shrink:0;margin-top:4px}
+
+.isolatedPanel .isolatedCode { margin: 12px 0; min-width: 0; }
+.isolatedPanel .isolatedCode summary { font-size: 13px; cursor: pointer; }
+.isolatedPanel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; font-size: 12px; line-height: 1.65; tab-size: 2; }
+.isolatedPanel small { overflow-wrap: anywhere; }

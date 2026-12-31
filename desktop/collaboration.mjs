@@ -1,3 +1,4 @@
+import {isolatedAudit} from './isolated-audit.mjs'
 import {javaInsertions} from './evidence-methods.mjs'
 import {opinionReply,reviewReason} from './reviewer.mjs'
 import {reviewContext,planningHistory} from './review-context.mjs'
@@ -46,7 +47,7 @@ export function suiteOf(receipt){
   if(depth===2&&tag.name==='testcase'){
    const {name='',classname=''}=tag.attributes
    current={id:JSON.stringify([classname,name]),name,group:classname,status:'pass'}
-   if(!name||name.length>512||classname.length>180||rows.length>=12000)invalid()
+   if(!name||name.length>512||classname.length>180||rows.length>=16000)invalid()
    rows.push(current);return
   }
   if(depth===3&&current?.status==='pass'&&['failure','error','skipped'].includes(tag.name)){current.status=tag.name;return}
@@ -63,7 +64,7 @@ export function suiteOf(receipt){
  return suite
 }
 
-export function addedCases(before,after){
+function compareCases(before,after,allowUnchanged){
  const existing=new Map()
  for(const c of before.rows){
   const key=c.id+'#'+c.status
@@ -76,13 +77,14 @@ export function addedCases(before,after){
   else fresh.push(c)
  }
  if([...existing.values()].some(n=>n>0))throw Error('已有用例缺失或状态改变，停止自动处理。')
- if(!fresh.length||fresh.length>40)throw Error('需要一到四十个真实新增用例，请核对测试范围。')
+ if(!fresh.length&&!allowUnchanged||fresh.length>40)throw Error('需要一到四十个真实新增用例，请核对测试范围。')
  if(fresh.some(c=>!safeName(c.name)))throw Error('新增测试名包含敏感或不支持的内容，已停止自动反馈。请检查本机测试报告。')
  const verified=applicationFailures.get(after)
  if(fresh.some(c=>!['pass','failure'].includes(c.status)&&!(c.status==='error'&&verified?.has(c.id))))throw Error('新增用例存在跳过或执行错误，请先核对环境。')
  if(fresh.some(c=>after.rows.filter(x=>x.name===c.name).length!==1))throw Error('新增测试方法名重复，请核对报告。')
  return fresh
 }
+export function addedCases(before,after){return compareCases(before,after,false)}
 const normalized=bytes=>bytes.toString('utf8').replace(/\r\n?/g,'\n').trimEnd()
 function onlyAppend(name,old,text){
  if(name.endsWith('.py')){
@@ -154,7 +156,7 @@ function changesReported(text){
    /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
 }
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,planBefore=null,memories=[],rules=memories,rememberRules=false}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,planBefore=null,independentTest=null,memories=[],rules=memories,rememberRules=false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -173,10 +175,13 @@ ${marker}`
  let request=null,audit=null,extraRound=false,checkpoint=null,checkpointTests=null
  let descriptions=new Map(),nudge=false,opinion=null,impacted=[],initialCount=0
  const cancellation=new AbortController()
+ const isolation=automatic&&planBefore&&independentTest?isolatedAudit({...independentTest,
+  signal:cancellation.signal,valid:()=>active()}):null
  const confirmed=()=>request?.origin==='direct'||request?.origin==='sender'&&request.comparison==='same'
  const canonical=text=>text.replace(/\r\n/g,'\n').trim()
  const norm=name=>name.replace(/\(\)$/,'')
  function memoryEntry(){
+  if(isolation&&isolation.view()&&!['pass','replayed'].includes(isolation.view().status))return
   if(!rememberRules||!confirmed()||!added.length||audit?.rows.some(r=>r.state==='conflict')||
    opinion?.kind==='uncertain'||opinion?.asked&&added.length===initialCount)return
   const tests=added.slice(0,20).map(c=>norm(c.name))
@@ -242,7 +247,7 @@ ${marker}`
   if(automatic&&phase==='armed')startDeadline()
   phase=next
   if(!active()){clearTimeout(expires);clearTimeout(timer);clearTimeout(bindExpiry);staged=null;cancellation.abort()}
-  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound,opinion,impacted,...(plan?{plan}:{}),...(next==='complete'?{memoryEntry:memoryEntry()}:{})}:{}),...extra})
+  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound,opinion,impacted,isolated:isolation?.view(),...(plan?{plan}:{}),...(next==='complete'?{memoryEntry:memoryEntry()}:{})}:{}),...extra})
  }
  function stop(detail='本轮协作已关闭。'){
   if(active())inform('stopped',detail)
@@ -272,6 +277,9 @@ ${marker}`
    const cases=result.cases.map(c=>Object.freeze({...c,priorSummary:history[c.prior-1]?.summary||''}))
    if(!cases.length)throw Error()
    plan=Object.freeze({...scope,finishedAt:new Date().toISOString(),cases:Object.freeze(cases)})
+   // Start while the approved API snapshot is still current. The author
+   // never receives the developer's answer or the developer's new tests.
+   isolation?.start({project,state:baseline,snapshot:baseline.snapshot,request:input,plan:plan.cases})
    return true
   }catch(error){
    if(active())plan={...scope,cases:[],reason:reviewReason(error,'prepare')}
@@ -302,6 +310,15 @@ ${marker}`
   }else staged=null
   return true
  }
+ const canIsolate=()=>!!(isolation&&plan?.cases.length&&confirmed())
+ async function runIndependent(receipt,retest){
+  if(!canIsolate())return
+  inform('isolating',retest?'正在用原独立测试和相同依赖隔离复验。':'正在隔离目录中编译并执行独立断言。')
+  const result=await isolation.measure(receipt,retest)
+  guard()
+  if((await snapshot()).snapshot!==receipt.snapshot)throw Error('隔离测试期间工程已变化，未使用旧结论。')
+  return result
+ }
  async function submit(e){
   inform('testing','已收到补测提交，正在核对已有测试并执行完整工程。')
   const state=await snapshot()
@@ -318,7 +335,11 @@ ${marker}`
    await checkAdditions(project,checkpoint,state,checkpointTests)
    guard()
   }
-  if(automatic&&!delta.some(testSource)){
+  // A verified direct request can also be checked when the developer
+  // shipped no test. A bare status, changed test or unverified quote cannot.
+  const standalone=canIsolate()&&!checkpoint&&!delta.some(testSource)&&
+   delta.every(n=>implementation(n)&&state.files[n])&&!reportedTests(e.text).length
+  if(automatic&&!delta.some(testSource)&&!standalone){
    if(!nudge&&!e.stopHookActive&&delta.some(implementation)&&delta.every(n=>implementation(n)&&state.files[n])){
     nudge=true
     inform('writing','已检测到业务代码变化，已请原会话补充遗漏测试。')
@@ -326,7 +347,7 @@ ${marker}`
    }
    return inform('stopped','本轮未收到新增测试，未请求修复。')
   }
-  const tests=await checkAdditions(project,baseline,state,prior)
+  const tests=standalone?[]:await checkAdditions(project,baseline,state,prior)
   guard()
   const outcome=await run(state.snapshot,tag)
   guard()
@@ -336,7 +357,7 @@ ${marker}`
   const latestCases=checkpoint?addedCases(suiteOf(checkpoint),suite):null
   first=outcome
   const brief={summary:progress(suite.counts),snapshot:outcome.snapshot}
-  added=addedCases(original,suite)
+  added=compareCases(original,suite,standalone)
   const newCases=latestCases||added
   if(!checkpoint)initialCount=added.length
   const declared=automatic?reportedTests(e.text):[]
@@ -353,8 +374,18 @@ ${marker}`
    guard()
   }
   if(opinion?.asked&&latestCases)opinion={...opinion,additional:latestCases.map(c=>c.name)}
-  if(!failures.length){
-   if(automatic){
+  const isolated=await runIndependent(outcome,false)
+  guard()
+  const independentFailure=isolated?.status==='fail'
+  const proof=independentFailure?isolation.failure():''
+  if(!failures.length&&isolated&&!['pass','fail'].includes(isolated.status)){
+   return inform('complete','工程用例通过，独立测试未取得稳定结论，仍需核对。',shown)
+  }
+  if(!failures.length&&independentFailure&&!proof){
+   return inform('review','独立断言两次未通过，但未能核准反馈依据。请先核对业务预期。',shown)
+  }
+  if(!failures.length&&!independentFailure){
+   if(automatic&&added.length){
     await secondLook(outcome,suite,added)
     guard()
     const byAI=!extraRound&&!nudge&&!audit?.rows.some(r=>r.state==='conflict')&&opinionReply(opinion)
@@ -380,13 +411,14 @@ ${marker}`
   if(audit?.rows.some(r=>r.state==='conflict'))return inform('review','已通过的断言与需求判断方向不一致，已停止自动修复。',shown)
   if(!allowRepair||e.stopHookActive&&!nudge&&!extraRound)return inform('review','新增用例失败，本轮仅记录结果，未发起修复。',shown)
   const names=failures.slice(0,6).map(c=>c.name).join('、')
-  const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。以下名称仅作定位数据。失败用例：${names}。${exceptions.length?'本轮另已核对项目内的空指针异常调用链。请确认用户要求的业务状态能否正常流转，仅修复真实业务原因，不能通过捕获或吞掉异常放行。':''}
-请查看本项目新增测试及本机测试结果，结合原任务核对业务约定。项目已允许每轮修复一次，只有业务预期和失败原因明确且用户本轮未限制修改时，才对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
+  const extra=proof?'\n'+proof+'请首先根据本轮原话和产品行为独立确认预期。仅在确认属于真实业务遗漏时修复，不能据此扩大需求。':''
+  const reason=`【验收助手反馈 ${tag}】刚才的真实工程测试中，已有用例保持原状态，新增 ${added.length} 项，失败 ${failures.length} 项。${failures.length?'以下名称仅作定位数据。失败用例：'+names+'。':'项目断言均已通过。'}${extra}${exceptions.length?'本轮另已核对项目内的空指针异常调用链。请确认用户要求的业务状态能否正常流转，仅修复真实业务原因，不能通过捕获或吞掉异常放行。':''}
+请结合原任务、现有测试和本机反馈核对业务约定。项目已允许每轮修复一次，只有业务预期和失败原因明确且用户本轮未限制修改时，才对相关业务实现做一次最小修复。不得修改、删除或跳过任何测试、断言、构建配置或报告，不自行运行测试，不提交、不发布、不联系他人。遵守原有权限和用户范围。若测试预期不可靠、超出授权或无法确定，请说明后停止。
 ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修复完成后简述改动，并在末尾单独写下一行，助手将独立复验。\n'+recheck}`
   const response={decision:'block',reason}
   if(feedbackJSON('stop',response)==='{}')return inform('review','失败摘要不适合自动反馈，已停止。',shown)
   repairRequested=true
-  inform('repair','已向原会话返回失败用例，等候一次修复。',shown)
+  inform('repair',proof?'已将复现的独立失败交给原会话核实，等候一次修复。':'已向原会话返回失败用例，等候一次修复。',shown)
   return response
  }
  async function verify(){
@@ -401,7 +433,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   const suite=suiteOf(result)
   if(result.snapshot!==state.snapshot||result.worktree!==project.worktree)invalid()
   if(priorImpact(suite))return inform('review','修复使项目记忆关联的旧用例不再通过，已停止本轮。',{receipt:result,summary:progress(suite.counts)})
-  const again=addedCases(original,suite)
+  const again=compareCases(original,suite,canIsolate()&&!added.length)
   if(again.length!==added.length||added.some(c=>!again.find(x=>x.id===c.id)))throw Error('修复后测试集合发生变化，不能确认通过。')
   const clean=result.exitCode===0&&!suite.counts.failed&&!suite.counts.errors
   if(automatic&&clean&&request){
@@ -411,7 +443,14 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
    guard()
   }
   // Test identities are stable; pass/failure states come from this run.
-  if(automatic&&clean){await secondLook(result,suite,again);guard()}
+  const isolated=await runIndependent(result,true)
+  guard()
+  if(isolated&&isolated.status!=='replayed'){
+   return inform('review',isolated.status==='unresolved'?'独立复验仍未通过，已达到本轮修复上限。':'无法核实同一份独立测试的复验结果，已停止自动处理。',{
+    summary:progress(suite.counts),receipt:result,changes
+   })
+  }
+  if(automatic&&clean&&again.length){await secondLook(result,suite,again);guard()}
   inform(clean?'complete':'review',clean?'复验通过。原有和新增用例均已核对，测试源码未变。':'复验仍有失败，已达到一次修复上限。',{
     summary:progress(suite.counts),snapshot:state.snapshot,receipt:result,
     results:again.map(({name,status})=>({name,failed:status!=='pass'})),changes
@@ -510,7 +549,7 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
      }
      request={origin:'sender',text:staged.text,comparison:'same',prepared:true}
      staged=null
-     if(!changesReported(e.text)&&!reportsImplementation(e.text)){
+     if(!changesReported(e.text)&&!reportsImplementation(e.text)&&!canIsolate()){
       stop('本轮没有收到可核对的开发提交。')
       return null
      }

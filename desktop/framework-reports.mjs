@@ -20,7 +20,7 @@ class ReportError extends Error {}
 const fail=message=>{throw new ReportError(message)}
 const invalid=()=>fail('测试报告不是可核对的 JUnit XML，请检查格式、用例状态和编码。')
 const unsafe=()=>fail('报告路径不安全或已变化，请检查链接、嵌套项目及目录权限。')
-const limit=()=>fail('报告超出限制。单份和汇总报告最多 2 MB，共 12000 个用例，原始文件合计最多 16 MB。')
+const limit=()=>fail('报告超出限制。单份和汇总报告最多 2 MB，共 16000 个用例，原始文件合计最多 16 MB。')
 const guard=signal=>{if(signal?.aborted)fail('本次报告核对已取消。')}
 const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino
 const stamp=s=>[s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join(':')
@@ -323,6 +323,9 @@ function parse(xml,out,file){
         parent.sawError=true
       }
       mark(parent,name,attr(tag,'message'))
+    }else if(name==='property'&&parent?.name==='properties'&&attr(tag,'name')==='surefire.test.class.path'&&out.onClasspath){
+      // A private in-process observer only. Do not expose paths in report XML.
+      out.onClasspath(attr(tag,'value'))
     }else if(['properties','system-err','system-out'].includes(name)){
       if(!parent||!(parent.name==='testcase'||isSuite(parent.name)))invalid()
     }else if(name!=='property'||parent?.name!=='properties')invalid()
@@ -339,7 +342,7 @@ function parse(xml,out,file){
     const f=stack.pop(),parent=stack.at(-1)
     if(f.name==='error'&&f.raw)parent.trace=errorFrames(f.raw,parent)
     if(f.name==='testcase'){
-      if(out.cases.length>=12000)limit()
+      if(out.cases.length>=16000)limit()
       parent.counts.tests++
       if(f.mark)parent.counts[marks[f.mark]]++
       out.cases.push(f)
@@ -380,7 +383,7 @@ export async function collectReports(root,kind,startedAtMs,options={}){
   try{
     const {project,files}=await discover(root,kind,options)
     if(project.worktree!==previous.worktree)unsafe()
-    const out={counts:totals(),nodes:0,cases:[]},included=[]
+    const out={counts:totals(),nodes:0,cases:[],onClasspath:kind==='maven'?options.onClasspath:null},included=[]
     let bytes=0
     for(const name of [...files.keys()].sort()){
       guard(signal)

@@ -20,7 +20,7 @@ const runtime = devDependencies.electron;
 const products = {
   code: { title: '编程验收助手', files: ['code/index.html', 'code/app.js', 'code/engine.mjs', 'code/style.css',
     'code/source-analysis.mjs','code/java-examples.mjs','code/insights-view.mjs',
-    'desktop/presence.cjs','desktop/trust.mjs','desktop/reviewer.mjs','desktop/review-context.mjs','desktop/automatic.mjs','desktop/intent.mjs','desktop/demand.mjs','desktop/semantic-evidence.mjs','desktop/decision-source.mjs','desktop/nullable-flow.mjs','desktop/business-rules.mjs','desktop/default-values.mjs','desktop/obligations.mjs','desktop/evidence-methods.mjs','desktop/collaboration.mjs','desktop/insight.mjs','desktop/doc-examples.py','desktop/framework.mjs','desktop/framework-reports.mjs',
+    'desktop/presence.cjs','desktop/trust.mjs','desktop/reviewer.mjs','desktop/review-context.mjs','desktop/automatic.mjs','desktop/isolated-audit.mjs','desktop/isolated-cases.mjs','desktop/isolated-jvm.mjs','desktop/intent.mjs','desktop/demand.mjs','desktop/semantic-evidence.mjs','desktop/decision-source.mjs','desktop/nullable-flow.mjs','desktop/business-rules.mjs','desktop/default-values.mjs','desktop/obligations.mjs','desktop/evidence-methods.mjs','desktop/collaboration.mjs','desktop/insight.mjs','desktop/doc-examples.py','desktop/framework.mjs','desktop/framework-reports.mjs',
     'shared/SAXES-LICENSE','node_modules/saxes/package.json','node_modules/saxes/saxes.js',
     'node_modules/xmlchars/package.json','node_modules/xmlchars/LICENSE','node_modules/xmlchars/xmlchars.js',
     'node_modules/xmlchars/xml/1.0/ed4.js','node_modules/xmlchars/xml/1.0/ed5.js','node_modules/xmlchars/xml/1.1/ed2.js','node_modules/xmlchars/xmlns/1.0/ed3.js',
