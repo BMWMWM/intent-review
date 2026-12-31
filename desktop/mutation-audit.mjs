@@ -1,5 +1,7 @@
 // Only compare against a verified, passing execution of the exact same
 // program. Mutant output never enters the business repair path or the AI.
+import {evidenceFor,pathHints} from './path-policy.mjs'
+
 const fingerprint=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const cancelled=()=>Object.assign(Error(),{isolation:'timeout'})
 
@@ -19,7 +21,7 @@ async function pool(items,task){
  return results
 }
 
-export async function challengeProgram({service,project,receipt,primary,dependenciesHash,signal,guard,run,extend,update,remaining}){
+export async function challengeProgram({service,project,receipt,primary,request,plan,dependenciesHash,signal,guard,run,extend,update,remaining}){
  const timer=new AbortController()
  const timeout=setTimeout(()=>timer.abort(),Math.max(0,Math.min(131000,remaining)))
  timeout.unref?.()
@@ -27,6 +29,8 @@ export async function challengeProgram({service,project,receipt,primary,dependen
  const until=performance.now()+Math.min(131000,remaining)
  const budget=()=>Math.floor(until-performance.now())
  const check=()=>{guard();if(child.aborted||budget()<500)throw cancelled()}
+ let coverage=null,byId,method='none'
+ const paths=typeof service.choose==='function'
  let mutations=[],items=[],phase='testing',extra=null,reason='',tried=false
  function report(){
   const initial=items.filter(r=>r.initial==='detected').length
@@ -34,7 +38,7 @@ export async function challengeProgram({service,project,receipt,primary,dependen
   const survived=items.filter(r=>r.initial==='survived'&&(!r.after||r.after==='survived')).length
   const inconclusive=items.length-initial-improved-survived
   return {phase,snapshot:receipt.snapshot,initial,improved,survived,inconclusive,
-   items:items.map(row=>({...row})),reason,tried}
+   items:items.map(row=>({...row})),reason,tried,method,...(coverage?{coverage}:{})}
  }
  function progress(next,detail){
   phase=next
@@ -57,24 +61,51 @@ export async function challengeProgram({service,project,receipt,primary,dependen
  }
  try{
   check()
-  progress('testing','正在验证独立断言能否检出临时副本中的单点变化。')
-  const raw=await service.candidates({project,state:receipt,source:primary.source,dependenciesHash,signal:child,limit:3})
+  progress(paths?'profiling':'testing',paths?'正在核对独立断言实际走过的代码和判断方向。':'正在验证独立断言能否检出临时副本中的单点变化。')
+  const raw=await service.candidates({project,state:receipt,source:primary.source,dependenciesHash,signal:child,limit:paths?24:3})
   if(!Array.isArray(raw))throw Error()
   mutations=raw
-  const selected=raw.filter((c,i,a)=>c?.id&&a.findIndex(m=>m.id===c.id)===i).slice(0,3)
+  let selected=raw.filter((c,i,a)=>c?.id&&a.findIndex(m=>m.id===c.id)===i).slice(0,3)
+  if(paths&&raw.length){
+   check()
+   coverage={candidates:raw.length,verified:false}
+   if(raw.length>24||new Set(raw.map(r=>r.id)).size!==raw.length)throw Error()
+   const {coverage:profiles}=await run(primary,receipt,{signal:child,coverageIds:raw.map(c=>c.id),timeoutMs:Math.min(35000,budget())})
+   check()
+   const info=evidenceFor(raw,profiles,primary,request)
+   byId=info.byId
+   selected=service.choose(info.eligible,profiles,3)
+   if(!Array.isArray(selected)||selected.length>3||new Set(selected).size!==selected.length||
+      selected.some(c=>!info.eligible.includes(c)||!byId.get(c.id)?.hits.length))throw Error()
+   coverage={...info.summary,verified:true,selected:selected.length,limited:info.eligible.length-selected.length}
+   if(selected.length)progress('testing','只在实际命中的位置验证单点变化。')
+  }
   const first=await pool(selected,c=>compare(c,primary))
   check()
-  items=selected.map((c,i)=>({...describe(c),initial:first[i].status,hits:first[i].hits||[]}))
+  items=selected.map((c,i)=>{
+   const trace=byId?.get(c.id)
+   // A change cannot explain a failed assertion that did not execute
+   // this expression. Treat surprising evidence as inconclusive.
+   const matches=!trace||!first[i].hits?.some(n=>!trace.hits.includes(n))
+   return {...describe(c),initial:matches?first[i].status:'unknown',hits:matches?first[i].hits||[]:[],
+    ...(trace?{executed:trace.hits,yes:trace.yes,no:trace.no}:{})}
+  })
   const pending=items.flatMap((row,i)=>row.initial==='survived'?[i]:[])
   const missing=primary.planned-new Set(primary.cases.filter(c=>!c.supplement).map(c=>c.planIndex)).size
-  if(!selected.length)reason='没有选到可核实的单点变化。'
+  if(!selected.length)reason=coverage?.irrelevant?'已排除与本轮数值约定无关的精度变化。':
+    coverage?.mapped?'可核实的位置均未在本轮执行。':'没有选到可核实的单点变化。'
   if(extend&&(missing>0||pending.length)){
    if(budget()<8000)throw cancelled()
-   progress('strengthening','正在补强未检出的边界和未形成断言的场景。')
+   const survivors=pending.map(i=>selected[i])
+   const hints=byId?pathHints(survivors,byId,primary):survivors.map(c=>({method:c.method,label:c.label,hint:c.hint}))
+   const local=byId&&!missing&&service.local?await service.local({
+    project,state:receipt,request,plan,previous:primary,survivors,signal:child}):null
+   check()
+   method=local?'local':'model'
+   progress('strengthening',local?'正在用原业务约定在本机补齐临界值。':'正在补强未检出的边界和未形成断言的场景。')
    tried=true
-   const hints=pending.map(i=>({method:selected[i].method,label:selected[i].label,hint:selected[i].hint}))
    // No changed expression, output, source path or mutant value is sent.
-   extra=await extend({survivors:hints,signal:child,timeoutMs:Math.min(65000,budget()-3000)})
+   extra=await extend({survivors:hints,local,signal:child,timeoutMs:Math.min(65000,budget()-3000)})
    check()
    if(!extra){
     reason='未取得可执行的新断言，保留原来的测试结果。'
@@ -93,7 +124,7 @@ export async function challengeProgram({service,project,receipt,primary,dependen
   phase='done'
  }catch(error){
   phase='incomplete'
-  reason=child.aborted||error.isolation==='timeout'?'达到本轮验证时限，未完成的变化不计为检出。':'未能完成变异核对，保留已取得的真实测试结果。'
+  reason=coverage?.verified===false?'无法核对覆盖记录或测试输出，已跳过变异和补强。':child.aborted||error.isolation==='timeout'?'达到本轮验证时限，未完成的变化不计为检出。':'未能完成变异核对，保留已取得的真实测试结果。'
  }finally{
   clearTimeout(timeout)
   try{service.release(mutations)}catch{}

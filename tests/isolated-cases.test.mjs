@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,realpath,mkdir,rm,writeFile,readFile,stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {authorCases,parseIsolatedOutput,strengthenCases} from '../desktop/isolated-cases.mjs'
+import {authorCases,parseIsolatedOutput,strengthenCases,localBoundaryCases} from '../desktop/isolated-cases.mjs'
 import {planningPrompt,parseOpinion} from '../desktop/reviewer.mjs'
 import {projectRoot,scan} from '../tracker/project.mjs'
 
@@ -66,6 +66,17 @@ async function setup(t){
   public boolean isInRange(int value, int min, int max){return false;}
   public boolean isInRange(Integer value, int min, int max){return false;}
  }`)
+ await writeFile(join(source,'BusinessDate.java'),`package example;
+ public final class BusinessDate {
+  public static BusinessDate fromYmd(int year,int month,int day){return null;}
+  public static BusinessDate fromYmdHms(int year,int month,int day,int hour,int minute,int second){return null;}
+  public BusinessDate next(int days,boolean onlyWorkday){return null;}
+  public BusinessDate nextHour(int hours){return null;}
+  public int subtractMinute(BusinessDate date){return 0;}
+  public int getSalaryRate(){return 1;}
+  public String toYmd(){return "";}
+  public String getRawText(){return "";}
+ }`)
  const project=await projectRoot(root)
  const state=await scan(project,new Map(),null,()=>{},()=>{})
  const capture=join(dir,'input')
@@ -80,7 +91,7 @@ async function setup(t){
   const invoke=Object.hasOwn(overrides,'previous')?strengthenCases:authorCases
   return invoke({request,plan,project,state,executable,timeoutMs:5000,...overrides})
  }
- return {run,capture,file}
+ return {run,capture,file,project,state}
 }
 test('只提交公开声明，重建为独立的有类型断言，保留真实索引与可核实预期',unix,async t=>{
  const {run,capture}=await setup(t)
@@ -343,4 +354,35 @@ test('批量和前台映射到同一表达式只执行首项，预期冲突整�
  const mismatch={...plan[1],expected:'退款金额为 -1234.55 美元。'}
  await assert.rejects(run([first,{...other,expected:'-1234.55'}],{request,plan:[plan[0],mismatch]}))
  await assert.rejects(run([{...other,basis:plan[1].basis,scenario:'',expectation:''}],{request,plan,previous,survivors:[]}))
+})
+
+test('公历工厂只接收相同日期、天数与工作日方向，不能把任意字符串当预期',unix,async t=>{
+ const {run}=await setup(t)
+ const input={origin:'direct',text:'门店工单按工作日倒推到期日，休息日应当跳过。'}
+ const item={scenario:'门店工单从2026年1月5日倒推1个工作日。',expected:'工单到期日为2026年1月4日。',basis:'按工作日倒推到期日',prior:0}
+ const expr='BusinessDate.fromYmd(2026,1,5).next(-1,true).toYmd()'
+ const go=(expression,expected='2026-01-04')=>run([{index:1,expression,expected}],{request:input,plan:[item]})
+ const got=await go(expr)
+ assert.match(got.source,/java.lang.String value = example.BusinessDate/)
+ assert.equal(parseIsolatedOutput('IR1 0 PASS 2026-01-04\n',got.cases)[0].status,'pass')
+ assert.equal(parseIsolatedOutput('IR1 0 FAIL sensitive\n',got.cases)[0].status,'error')
+ for(const expression of [expr.replace('-1,true','1,true'),expr.replace('-1,true','-2,true'),expr.replace('true','false'),
+   expr.replace('2026','2025'),expr.replace('toYmd','getRawText')])await assert.rejects(go(expression))
+ await assert.rejects(go(expr,'2026-01-03'))
+})
+test('明确的整数闭区间可在本地生成未覆盖端点和越界值，边界外的情况不得猜测',unix,async t=>{
+ const {run,project,state}=await setup(t)
+ const request={origin:'direct',text:'订单数量 1 到 10 件，含上下限且两端都允许，超出范围必须拒绝。'}
+ const plan=[3,5,7].map(n=>({scenario:'订单数量录入'+n+'，下限为1，上限为10。',expected:'允许录入。',basis:'两端都允许，超出范围必须拒绝',prior:0}))
+ const reply=[3,5,7].map((n,i)=>({index:i+1,expression:'CountValidator.getInstance().isInRange('+n+', 1, 10)',expected:'true'}))
+ const previous=await run(reply,{request,plan})
+ const args={project,state,request,plan,previous,survivors:['lower','upper','logic'].map(kind=>({kind}))}
+ const result=await localBoundaryCases(args)
+ assert.deepEqual(result.cases.map(r=>r.assertion),['true','true','false','false'])
+ assert.ok(result.cases.every(r=>r.supplement&&!r.feedback))
+ assert.match(result.source,/isInRange\(1, 1, 10\)/)
+ for(const text of ['订单数量 1 到 10 件。',request.text+'上下限不包含。',request.text.replace('1 到 10','1 到 9'),request.text+'仅限贵宾。']){
+  assert.equal(await localBoundaryCases({...args,request:{...request,text}}),null)
+ }
+ assert.equal(await localBoundaryCases({...args,survivors:[{kind:'units'}]}),null)
 })

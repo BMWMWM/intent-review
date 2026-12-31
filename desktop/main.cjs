@@ -177,12 +177,12 @@ async function initiate(checked,profile,config,reuse){
  let isolation=null
  if(profile.isolated===true){
   if(!profile.planning||!isMac||checked.kind!=='maven')return false
-  const {authorCases,parseIsolatedOutput,strengthenCases}=await importFile('desktop/isolated-cases.mjs')
+  const {authorCases,parseIsolatedOutput,strengthenCases,localBoundaryCases}=await importFile('desktop/isolated-cases.mjs')
   const {runIsolatedJvm}=await importFile('desktop/isolated-jvm.mjs')
   isolation={author:authorCases,parse:parseIsolatedOutput,execute:runIsolatedJvm}
   if(profile.mutation===true){
-   const {mutationCandidates,releaseMutations}=await importFile('desktop/mutation.mjs')
-   isolation.mutation={candidates:mutationCandidates,release:releaseMutations,strengthen:strengthenCases}
+   const {coverageCandidates,chooseCovered,releaseMutations}=await importFile('desktop/mutation.mjs')
+   isolation.mutation={candidates:coverageCandidates,choose:chooseCovered,local:localBoundaryCases,release:releaseMutations,strengthen:strengthenCases}
   }
  }
  const store=await grants()
@@ -585,7 +585,7 @@ function initIPC(){
    if(!same()||checked.worktree!==tree)return {cancel:true}
    const approval=await dialog.showMessageBox(win,{type:'warning',title:'授权工程测试',defaultId:1,cancelId:1,noLink:true,
     message:persistent?'允许此项目以后自动验收？':'允许本次会话运行 '+labels[kind]+' 工程测试？',
-    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}${independent?'\n独立审查　'+reviewerPath+'\n开发后独立审查每轮一次，使用本机 Codex 登录与额度。已核对的业务文字、相关源码、测试片段及启用的历史摘要会发给 Codex 的模型服务。只读临时会话，不执行项目命令。':''}${persistent?(memory?'\n业务规则库　仅本机保存最多一百条规则及关联用例名、时间和最近五版历史。':'\n业务记忆关闭。确认后清除本项目原有业务记忆。'):''}${persistComparison?'\n跨会话自动恢复　重启后仍允许已接入的发送工具用本项目和轮次的指纹唤醒助手并核对引文。仅在匹配后使用已授权的审查和规则记录能力，不读取历史对话。':''}${planning?'\n开发前规划　额外使用一次本机 Codex，将业务原文和符合条件的本项目历史规则摘要发给模型服务。提交时最多等候约 80 秒。'+(persistComparison?'已接入的发送工具可在转交前唤醒助手并提交这一轮原文。':''):''}${isolated?'\n独立隔离测试　额外使用一次本机 Codex，将必要的公开接口声明和验收场景交给模型生成测试。在本机系统沙箱内用所选 JDK 编译运行当前 Java 源码副本、依赖和独立断言，禁用网络，不改工程。'+(repair?'若原会话测试通过但隔离断言可复现失败，也可反馈给原会话核实并请求一次修复。':'仅展示独立测试结果。'):''}${mutation?'\n变异测试与自动补强　每轮在临时副本中验证最多三处单点变化。若未检出或有场景未生成，允许使用本机 Codex 额外补强一次。模型接收必要的业务文字、方案、公开接口、未覆盖条件和变异类别，不接收变异代码或执行输出。变异结果本身不能触发修复。':''}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n${persistent?'保存到本机。今后打开同一项目或收到该项目的 Codex 启动与提交事件时可自动唤醒助手，核对环境后恢复测试授权，必要时自动重建基准。每次开发任务可请原会话补写测试。'+(repair?'新增测试失败时，会向原会话反馈用例名并请求一次业务修复。':'仅补测，不请求修复。')+'配置或运行环境变更时停止恢复，可在自动验收设置中撤销。':'暂停、切换项目、退出或发现构建配置变化时停止授权。'}`,
+    detail:`项目　${root}\n入口　${checked.entry}\n环境　${checked.runtimeLabel}\n${checked.runtimePath}\n结果　${checked.reportPath}${independent?'\n独立审查　'+reviewerPath+'\n开发后独立审查每轮一次，使用本机 Codex 登录与额度。已核对的业务文字、相关源码、测试片段及启用的历史摘要会发给 Codex 的模型服务。只读临时会话，不执行项目命令。':''}${persistent?(memory?'\n业务规则库　仅本机保存最多一百条规则及关联用例名、时间和最近五版历史。':'\n业务记忆关闭。确认后清除本项目原有业务记忆。'):''}${persistComparison?'\n跨会话自动恢复　重启后仍允许已接入的发送工具用本项目和轮次的指纹唤醒助手并核对引文。仅在匹配后使用已授权的审查和规则记录能力，不读取历史对话。':''}${planning?'\n开发前规划　额外使用一次本机 Codex，将业务原文和符合条件的本项目历史规则摘要发给模型服务。提交时最多等候约 80 秒。'+(persistComparison?'已接入的发送工具可在转交前唤醒助手并提交这一轮原文。':''):''}${isolated?'\n独立隔离测试　额外使用一次本机 Codex，将必要的公开接口声明和验收场景交给模型生成测试。在本机系统沙箱内用所选 JDK 编译运行当前 Java 源码副本、依赖和独立断言，禁用网络，不改工程。'+(repair?'若原会话测试通过但隔离断言可复现失败，也可反馈给原会话核实并请求一次修复。':'仅展示独立测试结果。'):''}${mutation?'\n路径覆盖与变异测试　只在隔离副本采集独立断言实际经过的位置和判断方向。每轮选择最多三处已执行的单点变化。优先在本机补强，仍有可验证缺口时允许使用本机 Codex 额外补强一次。模型接收必要的业务文字、方案、公开接口、未覆盖条件和变异类别，不接收变异代码或执行输出。变异结果本身不能触发修复。':''}\n\n确认后运行整个测试套件。代码或测试变化后会自动复验。工程和依赖以当前账户运行，可读写文件、访问网络或下载依赖。请仅在可信项目和可信环境启用。首次最多五分钟，复验最多两分钟。${checked.warning||''}\n\n${persistent?'保存到本机。今后打开同一项目或收到该项目的 Codex 启动与提交事件时可自动唤醒助手，核对环境后恢复测试授权，必要时自动重建基准。每次开发任务可请原会话补写测试。'+(repair?'新增测试失败时，会向原会话反馈用例名并请求一次业务修复。':'仅补测，不请求修复。')+'配置或运行环境变更时停止恢复，可在自动验收设置中撤销。':'暂停、切换项目、退出或发现构建配置变化时停止授权。'}`,
     buttons:[persistent?(repair?'允许自动验收和修复':'允许自动补测'):'允许工程测试','取消']})
    if(approval.response!==0||!same())return {cancel:true}
    const state=await tracker.refresh()

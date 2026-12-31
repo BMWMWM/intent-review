@@ -3,7 +3,7 @@
 // literals. Only the isolated runner may compile the resulting harness.
 import {createHash} from 'node:crypto'
 import {trackedBytes,scan} from '../tracker/project.mjs'
-import {reviewFailure,writeCaseExpressions} from './reviewer.mjs'
+import {reviewFailure,writeCaseExpressions,checkedCasePlan} from './reviewer.mjs'
 
 const reject=()=>{throw reviewFailure('safety')}
 const id=/^[A-Za-z][A-Za-z0-9_]{0,63}$/
@@ -86,6 +86,7 @@ const rank=(s,task)=>{
  let n=0
  if(task.includes(s))n+=8
  if(/日|周|月|年|日期|排班|门店|假期|工作日|期间|交接/.test(task)&&/date|day|week|month|year|temporal/i.test(s))n+=2
+ if(/公历|日历|节假|到期|补班|工作日|年|时长|小时|日期|倍率/.test(task)&&/^(?:Solar|Calendar|BusinessDay|Workday|CivilDate|Holiday|DateTime|TradingDay)$/i.test(s))n+=8
  if(/范围|区间|起始|日期|排班|相邻|重叠|窗口|期间|截止|交接/.test(task)&&/range|interval|period|schedule|window/i.test(s))n+=6
  if(/时刻|时段|小时|分钟|秒|排班|交接/.test(task)&&/time|instant|interval|duration/i.test(s))n+=4
  if(/金额|收款|入账|币种|汇率|货币|折扣|退款/.test(task)&&/money|currency|rate|amount|discount|price/i.test(s))n+=6
@@ -179,7 +180,7 @@ function validScalar(s,type){
  if(type==='boolean')return /^(?:true|false)$/.test(s)
  if(type==='int'||type==='long')return /^-?(?:0|[1-9]\d{0,5})$/.test(s)
  if(type==='BigDecimal')return numberPattern.test(s)
- if(type==='LocalDate')return date(s)
+ if(type==='LocalDate'||type==='DateText')return date(s)
  if(type==='YearMonth')return date(s+'-01')
  if(type==='LocalTime')return time.test(s)
  if(type==='Instant')return s.endsWith('Z')&&timestamp(s.slice(0,-1))
@@ -271,7 +272,10 @@ function expression(input,{types,selected}){
   return {type,code,atoms,projectCalls,method,lastArgs}
  }
  const result=build()
- if(pos!==tokens.length||!result.projectCalls||!scalar.has(result.type))reject()
+ // Date-only project formatters have a bounded scalar oracle. Do not
+ // generally admit free-form string results, formatting or further calls.
+ if(result.type==='String'&&result.method==='toYmd'&&!result.lastArgs.length)result.type='DateText'
+ if(pos!==tokens.length||!result.projectCalls||!scalar.has(result.type)&&result.type!=='DateText')reject()
  return result
 }
 
@@ -285,8 +289,8 @@ function countWord(word){
 }
 function normalized(text){
  return text.normalize('NFKC').replace(/负\s*(?=\d)/g,'-')
-  .replace(/(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})[日号]/g,(_,y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0'))
-  .replace(/[零一二两三四五六七八九十]+(?=(?:个)?(?:天|周|月|年|人|次|元|分|日|星期|礼拜))/g,countWord)
+  .replace(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/g,(_,y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0'))
+  .replace(/[零一二两三四五六七八九十]+(?=(?:个)?(?:天|周|月|年|人|次|元|分|日|星期|礼拜|小时|工作日|自然日|营业日|倍))/g,countWord)
 }
 function polarity(method,text){
  const accept='落在有效范围|在允许范围内|在有效范围内|合格|有效值|接收|可用|合法|有效|通过|成功|接受|允许|可以录入|可以入库|可入库|可录入|符合|在范围内|满足|范围之内|区间内|通过校验|可提交'
@@ -331,7 +335,7 @@ function anchored(result,assertion,item){
   const numbers=text.replace(/\d{4}-\d\d-\d\d/g,'').match(/-?\d+(?:\.\d+)?/g)||[]
   return numbers.length>0&&numbers.every(s=>s===assertion)
  }
- if(result.type==='LocalDate'){
+ if(result.type==='LocalDate'||result.type==='DateText'){
   const matches=text.match(/\d{4}-\d\d-\d\d/g)||[]
   if(matches.length!==1||matches[0]!==assertion)return false
   if(/撤班日|结束日|到期日|截止日|终止日|退房日|离店日/.test(text)&&/Start|Begin|Inclusive/.test(result.method))return false
@@ -372,7 +376,46 @@ function durationMatches(text,code){
  }
  return expected.length===1&&expected[0]?.every((x,i)=>x===parts[0][i])
 }
+// Only map explicitly named year/month/day factories. Keep the actual
+// argument order, number of units and the business-day flag verifiable.
+function calendarInputs(item,result,scenario){
+ const code=result.code
+ if(!/\.fromYmd(?:Hms)?\(/.test(code))return null
+ const args=[...code.matchAll(/\.fromYmd(Hms)?\((\d{4}), (\d\d?), (\d\d?)(?:, (\d\d?), (\d\d?), (\d\d?))?\)/g)]
+ if(!args.length||args.length!==(code.match(/\.fromYmd(?:Hms)?\(/g)||[]).length||args.length>2)return false
+ const pad=x=>x.padStart(2,'0')
+ const dates=args.map(m=>m[2]+'-'+pad(m[3])+'-'+pad(m[4]))
+ const inputs=scenario.match(/\d{4}-\d\d-\d\d/g)||[]
+ if(inputs.length!==dates.length||!dates.every(date))return false
+ const reverse=/\.subtract(?:Minute)?\(/.test(code)&&args.length===2&&/间隔|相差|经过|时长|持续/.test(scenario)
+ const reported=reverse?[...inputs].reverse():inputs
+ if(!dates.every((d,i)=>d===reported[i]))return false
+ const times=[...scenario.matchAll(/(\d{1,2}):(\d{2})(?::(\d{2}))?/g)].map(m=>pad(m[1])+':'+m[2]+':'+(m[3]||'00'))
+ if(reverse)times.reverse()
+ let ix=0
+ for(const m of args){
+  if(!!m[1]!==!!m[5])return false
+  if(m[1]&&(Number(m[5])>23||Number(m[6])>59||Number(m[7])>59||
+    times[ix++]!==[m[5],m[6],m[7]].map(pad).join(':')))return false
+ }
+ if(ix!==times.length)return false
+ const shifts=[...code.matchAll(/\.(next(?:Hour|Month|Year)?|plusDays|minusDays)\((-?\d+)(?:, (true|false))?\)/g)]
+ if(shifts.length>1)return false
+ if(shifts.length){
+  const [,method,count,flag]=shifts[0]
+  const work=/(?:工作|营业)日/.test(scenario),ordinary=/自然日|日历日/.test(scenario)
+  if(method==='next'&&(work===ordinary||work!==(flag==='true')))return false
+  const unit=method==='nextHour'?'小时':method==='nextMonth'?'月':method==='nextYear'?'年':'工作日|营业日|自然日|日历日|天'
+  const amounts=[...scenario.replace(/\d{4}-\d\d-\d\d/g,'').matchAll(new RegExp('(-?\\d+)\\s*(?:个)?(?:'+unit+')','g'))]
+  if(amounts.length!==1||Math.abs(Number(amounts[0][1]))!==Math.abs(Number(count)))return false
+  const back=/倒推|往前|向前|前推|提前|之前|回退|减去|前移|前数/.test(scenario)||Number(amounts[0][1])<0
+  if(Number(count)!==0&&back!==((method==='minusDays'?-1:1)*Number(count)<0))return false
+ }
+ return true
+}
 function dateInputs(item,result,scenario){
+ const exact=calendarInputs(item,result,scenario)
+ if(exact!==null)return exact
  const given=scenario.match(/\d{4}-\d\d-\d\d/g)||[]
  const dates=[...result.code.matchAll(/LocalDate\.of\((\d{4}), (\d\d?), (\d\d?)\)|\d{4}-\d\d-\d\d/g)]
   .map(m=>m[1]?m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'):m[0])
@@ -482,7 +525,7 @@ function render(rows){
    result.type==='BigDecimal'?'value == null ? "null" : value.'+(ignoreScale?'stripTrailingZeros().':'')+'toPlainString()':'java.lang.String.valueOf(value)'
   return [
    '    try {',
-   '      '+qualified(result.type)+' value = '+result.code+';',
+   '      '+(result.type==='DateText'?'java.lang.String':qualified(result.type))+' value = '+result.code+';',
    '      String actual = '+value+';',
    '      boolean pass = "'+assertion+'".equals(actual);',
    '      System.out.println("IR1 '+i+' " + (pass ? "PASS " : "FAIL ") + actual);',
@@ -586,3 +629,52 @@ async function generate({executable,request,plan,project,state,signal,timeoutMs=
 }
 export const authorCases=input=>generate(input,false)
 export const strengthenCases=input=>generate(input,true)
+
+// A deterministic supplement is allowed only for an explicitly inclusive
+// interval of integers. These are diagnostic tests, never a repair oracle.
+export async function localBoundaryCases({project,state,request,plan,previous,survivors,signal}){
+ const text=request?.text
+ if(!text||!previous||!survivors?.length||
+   !survivors.every(x=>['upper','lower','edge','logic'].includes(x.kind))||
+   !/(?:上下限|上限和下限|下限和上限|两端|两头|边界).{0,10}(?:允许|包含|接受|能收|可收|可以|有效|算在内|算入)/.test(text)||
+   !/(?:超出|越界|超过范围|范围外|区间外).{0,9}(?:拒绝|无效|不允许|不能|不接受|不可)/.test(text)||
+   /排除|不含|不包含|不包括|例外|除非|另有|仅限|只允许|严格小于|严格大于|百分|小数|金额|折扣|比例|除外|至少满足|任选|可超出|不拒绝|不一定|未必|不允许达到|不得等于|不允许录入边界/.test(text))return null
+ try{
+  const {hashes}=previousSet(previous,plan)
+  const approved=checkedCasePlan(request,plan)
+  const expressions=Array.from(previous.source.matchAll(/^ +boolean value = ([^;\n]+);$/gm),m=>m[1])
+  if(!expressions.length||expressions.length!==previous.cases.length)return null
+  const matches=expressions.map(s=>s.match(/^((?:[a-z]\w*\.)+([A-Z]\w*)(\.getInstance\(\))?\.isInRange)\((-?\d{1,6}), (-?\d{1,6}), (-?\d{1,6})\)$/))
+  if(matches.some(m=>!m))return null
+  const [,prefix,owner,factory,,lo,hi]=matches[0],low=Number(lo),high=Number(hi)
+  if(low>high||low<=-999999||high>=999999||!matches.every((m,i)=>{
+   const row=previous.cases[i]
+   return m[1]===prefix&&m[5]===lo&&m[6]===hi&&row.type==='boolean'&&
+    row.assertion===String(Number(m[4])>=low&&Number(m[4])<=high)&&
+    approved.some(p=>p.index===row.planIndex+1&&p.prior===0)
+  }))return null
+  const bounds=Array.from(text.matchAll(/(?<![.\d])(-?\d{1,6})\s*(?:到|至|~|～)\s*(-?\d{1,6})(?![.\d])/g))
+  if(bounds.length!==1||bounds[0][1]!==lo||bounds[0][2]!==hi)return null
+  await current(project,state,signal)
+  const api=await projectApi(project,state,request,signal)
+  await current(project,state,signal)
+  const cases=[],seen=new Set()
+  for(const c of survivors){
+   const values=c.kind==='lower'?[low]:c.kind==='upper'?[high]:c.kind==='logic'?[high+1,low-1]:[low,high]
+   for(const n of values){
+    if(seen.has(n)||n<0&&low>=0)continue
+    const result=expression(owner+(factory||'')+'.isInRange('+[n,low,high].join(',')+')',api)
+    if(result.type!=='boolean'||result.code!==prefix+'('+[n,low,high].join(', ')+')')return null
+    const fingerprint=expressionHash(result.code)
+    if(hashes.has(fingerprint))continue
+    const assertion=String(n>=low&&n<=high)
+    const row={scenario:'约定下限为'+low+'，上限为'+high+'，录入整数'+n+'。',expected:assertion==='true'?'允许录入。':'拒绝录入。'}
+    if(!anchored(result,assertion,row)||!groundedInput(row,result,assertion))return null
+    cases.push({...row,result,expressionHash:fingerprint,assertion,type:'boolean',planIndex:previous.cases[0].planIndex,supplement:true,feedback:''})
+    seen.add(n)
+   }
+  }
+  if(!cases.length||cases.length>5)return null
+  return {...render(cases),cases:cases.map(({result,...row})=>row),seconds:0}
+ }catch{return null}
+}

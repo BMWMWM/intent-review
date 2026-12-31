@@ -283,3 +283,64 @@ test('初次没有可执行表达式时只允许一次补齐尝试，权限错�
   }else assert.equal(f.calls.length,0)
  }
 })
+
+test('只对同一断言确实命中的位置变异，补强提示含缺口方向和原计划序号',async t=>{
+ const s=service({count:3})
+ const profiles=[{id:'held-0',hits:[],yes:[],no:[]},{id:'held-1',hits:[1],yes:[1],no:[]}]
+ s.mutation.choose=(eligible,rows)=>{
+  assert.equal(rows,profiles)
+  assert.deepEqual(eligible,[s.issued[1]])
+  return eligible
+ }
+ const f=await fixture(t,{...s,results:[pass,job=>{
+  assert.deepEqual(job.coverageIds,s.issued.map(c=>c.id))
+  assert.equal(job.baselineStdout,pass)
+  assert.equal(job.caseCount,1)
+  return {...ok(pass),coverage:profiles}
+ },altered(pass),pass,altered(failure)]})
+ await f.start();await f.add();await f.submit()
+ const v=f.last().isolated,m=v.mutation
+ assert.equal(m.improved,1)
+ assert.equal(m.coverage.reached,1)
+ assert.equal(m.coverage.unmapped,1)
+ assert.equal(m.coverage.notReached,1)
+ assert.deepEqual(m.items[0].executed,[1])
+ assert.equal(v.modelAttempts,1)
+ assert.equal(s.calls.length,1)
+ assert.match(s.calls[0].survivors[0].hint,/只走过条件成立/)
+ assert.deepEqual(s.calls[0].survivors[0].plans,[1])
+ assert.deepEqual(f.calls.filter(j=>j.mutationId).map(j=>j.mutationId),['held-1','held-1'])
+ assert.deepEqual(s.released,s.issued)
+})
+test('覆盖探针失效、输出与基准不符、未命中时不退回静态猜测，不为无效变化请求模型',async t=>{
+ for(const result of [{status:'timeout'},ok(pass),{...ok(failure),coverage:[]},{...ok(pass),coverage:[{id:'forged',hits:[1],yes:[],no:[]}]},
+  {...ok(pass),coverage:[{id:'held-0',hits:[],yes:[],no:[]}]}]){
+  const s=service()
+  s.mutation.choose=items=>items
+  const f=await fixture(t,{...s,results:[pass,result]})
+  await f.start();await f.add()
+  assert.equal(await f.submit(),null)
+  const v=f.last().isolated
+  assert.equal(v.status,'pass')
+  assert.equal(v.mutation.items.length,0)
+  assert.equal(f.calls.length,2)
+  assert.equal(s.calls.length,0)
+  assert.equal(v.modelAttempts,0)
+  assert.deepEqual(s.released,s.issued)
+ }
+})
+test('本机补强优先，变异上失败不反馈真实修复，不消耗模型请求',async t=>{
+ const s=service()
+ s.mutation.choose=items=>items
+ s.mutation.local=async()=>stronger
+ const f=await fixture(t,{...s,results:[pass,{...ok(pass),coverage:[{id:'held-0',hits:[1],yes:[],no:[1]}]},
+  altered(pass),pass,altered(failure)]})
+ await f.start();await f.add();assert.equal(await f.submit(),null)
+ const v=f.last().isolated
+ assert.equal(v.mutation.improved,1)
+ assert.equal(v.mutation.method,'local')
+ assert.equal(v.modelAttempts,0)
+ assert.equal(s.calls.length,0)
+ assert.equal(v.passed,2)
+ assert.equal(f.last().repairRequested,false)
+})

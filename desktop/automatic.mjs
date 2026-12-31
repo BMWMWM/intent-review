@@ -113,6 +113,8 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }
   const independentTest=isolated?{
    mutation:mutation?{
+    choose:isolation.mutation.choose,
+    local:isolation.mutation.local,
     strengthen:input=>invoke(input,isolation.mutation.strengthen,true,true),
     candidates:async input=>{
      await authorize(input.signal,true)
@@ -122,7 +124,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    }:null,
    write:input=>invoke(input,isolation.author,true),parse:isolation.parse,
    async execute({receipt,signal,...job}){
-    if(job.mutationId&&!mutation)throw Error()
+    if((job.mutationId||job.coverageIds)&&!mutation)throw Error()
     const check=()=>authorize(signal,mutation)
     await check()
     const inputs=await isolatedEnvironment(checked,receipt)

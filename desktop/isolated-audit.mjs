@@ -30,6 +30,7 @@ const stop=kind=>Object.assign(Error(),{isolation:kind})
 export function isolatedAudit({write,execute,parse,signal,valid,mutation,progress=()=>{}}){
  let locked,task,dependencyHash,view=null,previous=null,firstRows=null
  let input,extra=null,report=null,strengthened=false,recoverable=false,examined=false
+ let baselineStdout=null,modelAttempts=0,origin=null
  function guard(){
   if(signal.aborted||!valid())throw stop('unavailable')
  }
@@ -63,7 +64,7 @@ export function isolatedAudit({write,execute,parse,signal,valid,mutation,progres
   const all=[...locked.cases,...(extra?.cases||[])]
   const covered=new Set(all.filter(c=>!c.supplement).map(c=>c.planIndex)).size
   return {digest:locked.digest,source:locked.source,generatedAt:locked.generatedAt,
-   total:all.length,planned:locked.planned,covered,initial:recoverable?0:locked.cases.length,
+   total:all.length,planned:locked.planned,covered,modelAttempts,origin,initial:recoverable?0:locked.cases.length,
    ...(extra?{extraDigest:extra.digest,extraSource:extra.source}:{}),strengthened}
  }
  function start(initial){
@@ -87,10 +88,12 @@ export function isolatedAudit({write,execute,parse,signal,valid,mutation,progres
  // are handled separately and never flow into firstRows or failure().
  async function once(program,receipt,options={}){
   guard()
-  const {candidate,signal:current=signal,timeoutMs=27000}=options
+  const {candidate,coverageIds,signal:current=signal,timeoutMs=27000}=options
+  if(coverageIds&&(candidate||!baselineStdout||program!==locked))throw stop('changed')
   if(current.aborted||hash(program.source)!==program.digest)throw stop('changed')
   const result=await execute({receipt,source:program.source,className:program.className,signal:current,timeoutMs,
-   ...(candidate?{mutationId:candidate.id}:{})})
+   ...(candidate?{mutationId:candidate.id}:{}),
+   ...(coverageIds?{coverageIds,baselineStdout,caseCount:program.cases.length}:{})})
   guard()
   if(current.aborted)throw stop('timeout')
   if(result?.status!=='ok')throw stop(['compile','runtime','timeout'].includes(result?.status)?result.status:'unavailable')
@@ -100,15 +103,22 @@ export function isolatedAudit({write,execute,parse,signal,valid,mutation,progres
   dependencyHash=result.dependenciesHash
   const out=parse(result.stdout,program.cases)
   if(!Array.isArray(out)||out.length!==program.cases.length||out.some(x=>!['pass','fail','error'].includes(x?.status)))throw stop('runtime')
+  if(coverageIds){
+   if(result.stdout!==baselineStdout||!Array.isArray(result.coverage))throw stop('changed')
+   return {coverage:result.coverage}
+  }
+  if(!candidate&&program===locked)baselineStdout=result.stdout
   const rows=program.cases.map((c,i)=>({index:c.planIndex,scenario:c.scenario,expected:c.expected,
    extra:program!==locked||recoverable,supplement:c.supplement,
    status:out[i].status,actual:shortActual(out[i].actual)}))
   return {rows,mutationHash:result.mutationHash,mutationClassHash:result.mutationClassHash}
  }
- async function extend(receipt,{survivors,signal:current,timeoutMs}){
+ async function extend(receipt,{survivors,signal:current,timeoutMs,local}){
   if(strengthened||!mutation||current.aborted)return null
   strengthened=true
-  const program=seal(await mutation.strengthen({request:input.request,plan:input.plan,project:input.project,state:receipt,
+  origin=local?'本机规则':'独立模型'
+  if(!local)modelAttempts++
+  const program=seal(local||await mutation.strengthen({request:input.request,plan:input.plan,project:input.project,state:receipt,
     snapshot:receipt.snapshot,signal:current,previous:locked||null,survivors,timeoutMs}),locked)
   guard()
   if(current.aborted)throw stop('timeout')
@@ -142,7 +152,7 @@ export function isolatedAudit({write,execute,parse,signal,valid,mutation,progres
    let rows=await realRows()
    if(mutation&&green&&!examined&&rows.every(r=>r.status==='pass')){
     examined=true
-    const result=await challengeProgram({service:mutation,project:input.project,receipt,primary:locked,dependenciesHash:dependencyHash,signal,guard,run:once,
+    const result=await challengeProgram({service:mutation,project:input.project,receipt,primary:locked,request:input.request,plan:input.plan,dependenciesHash:dependencyHash,signal,guard,run:once,
      extend:strengthened?null:opts=>extend(receipt,opts),remaining:remaining(),
      update:(current,detail)=>{
       report=current

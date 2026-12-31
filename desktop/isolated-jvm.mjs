@@ -7,7 +7,8 @@ import {lstat,mkdir,mkdtemp,open,realpath,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {digest,MiB,projectRoot,scan,trackedBytes} from '../tracker/project.mjs'
-import {mutationFor} from './mutation.mjs'
+import {mutationFor,coverageSite,recordCoverage} from './mutation.mjs'
+import {coverageRequest} from './java-coverage.mjs'
 import {treeCancellation} from './process-tree.mjs'
 
 const sandbox='/usr/bin/sandbox-exec'
@@ -125,8 +126,10 @@ async function launch({java,jdk,stage,root,signal},args,compile){
  })
 }
 
-async function execute({root,worktree,state,java,jdk,dependencies,source,className,mutationId,signal,stage,id},guard){
+async function execute({root,worktree,state,java,jdk,dependencies,source,className,mutationId,coverage,signal,stage,id},guard){
  const change=mutationId===undefined?null:mutationFor(mutationId,state)
+ const capture=coverage&&coverageRequest({...coverage,source,className,
+  sites:coverage.ids.map(id=>coverageSite(id,state,source))})
  let staged,outputClass,mutationHash,mutationClassHash
  const files={...state.files}
  const project=await projectRoot(root)
@@ -137,6 +140,7 @@ async function execute({root,worktree,state,java,jdk,dependencies,source,classNa
  const verify=async()=>{
   guard()
   change?.guard()
+  capture?.guard()
   if(identity(await lstat(stage))!==id||await realpath(stage)!==stage)bad()
   const now=await scan(project,new Map(),null,guard,()=>{})
   if(!now.complete||now.snapshot!==state.snapshot||Object.keys(now.files).length!==Object.keys(files).length||
@@ -157,6 +161,7 @@ async function execute({root,worktree,state,java,jdk,dependencies,source,classNa
  }
  const dependenciesHash=digest(JSON.stringify(deps))
  change?.bind(dependenciesHash,java,javaStamp)
+ capture?.bind(dependenciesHash,java,javaStamp)
  const sources=[]
  for(const name of Object.keys(files).sort()){
   const prod=name.startsWith('src/main/java/')&&name.endsWith('.java')
@@ -177,13 +182,24 @@ async function execute({root,worktree,state,java,jdk,dependencies,source,classNa
    outputClass=path.join(classes,name.slice('src/main/java/'.length,-5)+'.class')
    if(!within(classes,outputClass))bad()
    await writeFile(dest,variant,create)
-  }else await writeFile(dest,bytes,create)
+  }else if(!capture||!await capture.collect(name,bytes,dest,stage))await writeFile(dest,bytes,create)
   if(prod)sources.push(dest)
  }
  if(!sources.length||sources.length>1500||sources.join(' ').length>160*1024)bad()
  const driver=path.join(stage,className+'.java')
- await writeFile(driver,source,create)
+ await writeFile(driver,capture?.driverSource||source,create)
  const tools={java,jdk,stage,root,signal}
+ let stamps=[]
+ if(capture){
+  await verify()
+  const mapping=await capture.build(stage,args=>launch(tools,args,false))
+  stamps=mapping.stamped
+  sources.push(mapping.support)
+ }
+ const verifySources=async()=>{
+  for(const entry of stamps)if(await observed(entry.file,2*MiB)!==entry.hash)bad()
+ }
+ await verifySources()
  const classPath=cp.join(path.delimiter)
  await verify()
  if(change&&(!staged||await observed(staged,MiB)!==mutationHash))bad()
@@ -192,6 +208,7 @@ async function execute({root,worktree,state,java,jdk,dependencies,source,classNa
   '-encoding','UTF-8','-d',classes,'-classpath',classPath,...sources,driver],true)
  if(!built)return {status:'compile'}
  await plainFile(path.join(classes,className+'.class'))
+ await verifySources()
  await verify()
  if(change){
   if(await observed(staged,MiB)!==mutationHash)bad()
@@ -199,16 +216,18 @@ async function execute({root,worktree,state,java,jdk,dependencies,source,classNa
  }
  const output=await launch(tools,['-classpath',classPath,className],false)
  if(!output)return {status:'runtime'}
+ await verifySources()
  await verify()
  if(change){
   if(await observed(staged,MiB)!==mutationHash||await observed(outputClass,4*MiB)!==mutationClassHash)bad()
   change.guard()
  }
- return {status:'ok',stdout:new TextDecoder('utf-8',{fatal:true}).decode(output),dependenciesHash,
+ const stdout=new TextDecoder('utf-8',{fatal:true}).decode(output)
+ return {status:'ok',...(capture?capture.read(stdout):{stdout}),dependenciesHash,
   ...(change?{mutationId,mutationApplied:true,mutationHash,mutationClassHash}:{})}
 }
 
-export async function runIsolatedJvm({project,state,java,dependencies=[],source,className,mutationId,signal,timeoutMs=45000}){
+export async function runIsolatedJvm({project,state,java,dependencies=[],source,className,mutationId,coverageIds,baselineStdout,caseCount,signal,timeoutMs=45000}){
  const start=performance.now(),controller=new AbortController()
  const finish=(status,extra={})=>({status,stdout:'',...extra,seconds:Math.ceil((performance.now()-start)/1000)})
  if(process.platform!=='darwin'||!validPath(project?.root)||!project.worktree||!state?.complete||
@@ -218,15 +237,22 @@ export async function runIsolatedJvm({project,state,java,dependencies=[],source,
   Buffer.byteLength(source)>64*1024||typeof className!=='string'||!/^[A-Za-z_][A-Za-z0-9_]{0,95}$/.test(className)||
   mutationId!==undefined&&(typeof mutationId!=='string'||!/^[a-f0-9-]{36}$/.test(mutationId))||
   !Number.isFinite(timeoutMs)||timeoutMs<=0||signal?.aborted)return finish('unavailable')
+ let coverage
+ if(coverageIds!==undefined){
+  if(mutationId!==undefined||!Array.isArray(coverageIds)||!coverageIds.length||coverageIds.length>24||
+     coverageIds.some(id=>typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))||
+     new Set(coverageIds).size!==coverageIds.length)return finish('unavailable')
+  coverage={ids:[...coverageIds],caseCount,baselineStdout}
+ }else if(caseCount!==undefined||baselineStdout!==undefined)return finish('unavailable')
  const root=project.root,jdk=path.dirname(path.dirname(java))
  if(within(root,jdk)||within(jdk,root))return finish('unavailable')
- let stage,id,expired=false,result
+ let stage,id,expired=false,result,input
  const cancel=()=>controller.abort()
  const guard=()=>{if(controller.signal.aborted)bad()}
  signal?.addEventListener('abort',cancel,{once:true})
  const timer=setTimeout(()=>{expired=true;cancel()},Math.min(45000,timeoutMs))
  try{
-  const input={root,worktree:project.worktree,state:{...state,files:{...state.files}},java,jdk,
+  input={root,worktree:project.worktree,state:{...state,files:{...state.files}},java,jdk,coverage,
     dependencies:[...dependencies],source,className,mutationId,signal:controller.signal}
   const base=await realpath(tmpdir())
   if(!validPath(base)||within(root,base))bad()
@@ -249,5 +275,9 @@ export async function runIsolatedJvm({project,state,java,dependencies=[],source,
  }
  if(expired)return finish('timeout')
  if(signal?.aborted||!result)return finish('unavailable')
+ if(coverage&&result.status==='ok'){
+  try{result.coverage=recordCoverage(coverage.ids,input.state,source,result.coverage)}
+  catch{return finish('unavailable')}
+ }
  return finish(result.status,result)
 }
