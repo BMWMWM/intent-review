@@ -761,7 +761,7 @@ async function setupAuto(change=false){
  <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　开发后审查一次，临时连接失败可在时限内重连一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
  <label class="checkline"><input id="autoPlanning" type="checkbox" disabled><span><b>开发前独立规划</b>　需先开启独立审查。每轮额外调用一次 Codex，以原文和可核对的历史规则拟定场景，不提前提示开发会话。提交时可能等待约一分钟。开启跨会话恢复后，也允许接入的发送工具提前提交本轮原文。</span></label>
  <label class="checkline"><input id="autoIsolated" type="checkbox" disabled><span><b>独立隔离测试</b>　仅限 Mac 上的单模块 Maven 工程。开启开发前规划后，额外调用 Codex 根据项目公开接口编写独立断言。系统沙箱内编译运行，不把测试写入工程。允许修复时，复现的失败会反馈给原会话。</span></label>
- <label class="checkline"><input id="autoMutation" type="checkbox" disabled><span><b>变异测试与自动补强</b>　需先开启独立隔离测试。每轮在临时副本核对最多 3 处单点变化。漏检或缺少断言时，最多额外调用一次 Codex 补强并重测。不会根据人为改动请求修复。</span></label>
+ <label class="checkline"><input id="autoMutation" type="checkbox" disabled><span><b>变异测试与自动补强</b>　需先开启独立隔离测试。在临时副本采集独立断言实际执行的位置和判断方向，每轮只验证已命中的最多 3 处变化。优先用本机规则补强，必要时额外请求一次 Codex。人为变化不会触发修复。</span></label>
  <label class="checkline"><input id="autoMemory" type="checkbox"><span><b>项目业务规则库</b>　在本机保存最多 100 条规则、关联用例名、时间和最近 5 版历史。可手动维护。关闭后重新授权将清空本项目规则库。</span></label>
  <label class="checkline"><input id="autoPersistComparison" type="checkbox" disabled><span><b>跨会话自动恢复</b>　需先开启独立审查或规则库。重启后仍允许转交工具用本轮指纹唤醒助手，核对本项目的会话引文。不会读取历史消息。</span></label>
  <p class="hint">仅在可信项目开启。授权保存在本机，可随时撤销。Codex 首次审核后请新开或恢复会话。</p>
@@ -849,10 +849,26 @@ function requestLabel(request){
  }
  return request?.origin==='direct'?'提交原文':'会话引文，未核实原文'
 }
+function coverageView(c){
+ if(!c)return ''
+ if(!c.verified)return '<p>未能核实执行路径，本次不计算变异检出率。</p>'
+ const omitted=(c.omitted||[]).map(r=>'<li><b>'+safe(r.label)+'</b><div>'+safe(r.reason)+
+  '<small>'+safe(r.file)+' · '+safe(r.method)+' · 第 '+Number(r.line)+' 行</small></div></li>').join('')
+ const brief='候选 '+Number(c.candidates)+' 处，已定位 '+Number(c.mapped)+' 处，实际命中 '+Number(c.reached)+' 处，选取 '+Number(c.selected)+' 处验证。'
+ const stats='未能定位 '+Number(c.unmapped)+' 处 · 未命中 '+Number(c.notReached)+' 处 · 按业务约定排除 '+Number(c.irrelevant)+' 处 · 受本轮预算限制 '+Number(c.limited)+' 处'
+ return '<div class="pathSummary"><strong>'+brief+'</strong><small>'+stats+'</small>'+
+  (omitted?'<details><summary>查看未定位、未命中和业务排除项</summary><ul>'+omitted+'</ul></details>':'')+'</div>'
+}
+function pathView(row){
+ if(!row.executed?.length)return ''
+ const list=cases=>cases?.length?'第 '+cases.map(Number).join('、')+' 项':'未观察到'
+ const branches=row.yes?.length||row.no?.length?' · 条件成立 '+list(row.yes)+' · 条件不成立 '+list(row.no):''
+ return '<small class="pathEvidence">原断言命中 '+list(row.executed)+branches+'</small>'
+}
 function mutationView(){
  const proof=relay.isolated,m=proof?.mutation
  if(!m)return ''
- const labels={testing:'正在验证',strengthening:'正在补强',rechecking:'正在复测',done:'已核对',incomplete:'未完成'}
+ const labels={profiling:'正在采集执行路径',testing:'正在验证',strengthening:'正在补强',rechecking:'正在复测',done:'已核对',incomplete:'未完成'}
  const items=m.items||[],detected=m.initial+m.improved
  const rows=items.map(r=>{
   const hit=r.initial==='detected',improved=r.after==='detected'
@@ -861,14 +877,14 @@ function mutationView(){
   const names=via?.length?' · '+(hit?'原断言':'补强断言')+'第 '+via.map(Number).join('、')+' 项':''
   const trail=r.initial==='survived'&&r.after?' · 首次未检出':''
   return '<li><b class="'+(hit||improved?'bound':'unresolved')+'">'+result+'</b><div>'+safe(r.label)+
-   '<small>'+safe(r.file)+' · '+safe(r.method)+' · 第 '+Number(r.line)+' 行'+trail+names+'</small></div></li>'
+   '<small>'+safe(r.file)+' · '+safe(r.method)+' · 第 '+Number(r.line)+' 行'+trail+names+'</small>'+pathView(r)+'</div></li>'
  }).join('')
  const revision=proof.snapshot&&proof.snapshot!==m.snapshot?'以下记录对应先前的受测版本，不能代表最新实现。':''
  const stats=items.length?'首次检出 '+Number(m.initial)+' 项，补强后新检出 '+Number(m.improved)+' 项，未检出 '+Number(m.survived)+' 项，未能判定 '+Number(m.inconclusive)+' 项。':''
  return '<details class="demandAudit mutationPanel" open><summary>变异测试 · '+safe(labels[m.phase]||'待核对')+
   (items.length>m.inconclusive?' · 检出 '+Number(detected)+' / '+(items.length-m.inconclusive):'')+'</summary>'+
-  '<p>'+revision+stats+safe(m.reason||'')+'</p>'+(rows?'<ul>'+rows+'</ul>':'')+
-  '<p>仅在临时副本内改动。未检出可能是条件没有执行，或变化没有影响结果。不可据此认定业务缺陷。</p></details>'
+  coverageView(m.coverage)+'<p>'+revision+stats+safe(m.reason||'')+'</p>'+(rows?'<ul>'+rows+'</ul>':'')+
+  '<p>仅在临时副本内改动。未检出只能说明当前断言没有识别该变化，不能据此认定业务缺陷。</p></details>'
 }
 function isolationView(){
  const proof=relay.isolated
@@ -893,9 +909,13 @@ function isolationView(){
  const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+showCode(proof.source)+'</code></pre></details>':''
  const booster=proof.extraSource?'<details class="isolatedCode"><summary>补强测试源码 · '+safe(proof.extraDigest.slice(0,12))+
   '</summary><pre><code>'+showCode(proof.extraSource)+'</code></pre></details>':''
+ const method=({'local':'本机规则','model':'独立模型','none':'未发起补强'})[proof.mutation?.method]
+ const origin=['本机规则','独立模型'].includes(proof.origin)?proof.origin:method
+ const activity=Number.isInteger(proof.modelAttempts)&&origin?
+  '<small>补强方式　'+safe(origin)+' · 补强模型请求 '+Number(proof.modelAttempts)+' 次</small>':''
  const gain=proof.strengthened&&proof.total?'初次 '+Number(proof.initial)+' 项，补强新增 '+Number(proof.total-proof.initial)+' 项。':''
  return '<details class="demandAudit isolatedPanel" open><summary>'+title+counts+'</summary>'+
-  '<p>'+gain+detail+plans+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+booster+
+  '<p>'+gain+detail+plans+safe(proof.detail)+'</p>'+activity+version+(rows?'<ul>'+rows+'</ul>':'')+code+booster+
   '<p>与工程报告分开统计。只在本轮保留，不计入项目测试总数。</p></details>'
 }
 function planView(){

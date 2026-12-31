@@ -237,16 +237,30 @@ try{
   await capture('isolated',width)
   assert.ok(await box.evaluate(el=>[el,...el.querySelectorAll('li,li div,pre,summary')].every(e=>e.scrollWidth<=e.clientWidth+2)))
  }
- const challenges=[{file:'Order.java',line:4,method:'price',label:'折扣阈值',initial:'detected',hits:[1]},
-  {file:'Order.java',line:8,method:'price',label:'折扣下界',initial:'survived',after:'detected',extraHits:[1]},
-  {file:forged,line:16,method:'price',label:'等值边界',initial:'survived',after:'survived'}]
+ await send('review',{...seq,phase:'mutating',isolated:{...locked,mutation:{phase:'profiling',items:[],initial:0,improved:0,survived:0,inconclusive:0}}})
+ await p.getByText('变异测试 · 正在采集执行路径',{exact:true}).waitFor()
+ const coverage={verified:true,candidates:8,mapped:7,reached:6,notReached:1,unmapped:1,irrelevant:1,selected:3,limited:2,
+  omitted:['未能定位','断言未执行到','本轮只比较整数百分数换算的数值'].map((reason,i)=>({
+    file:'Order'.repeat(11)+'.java',method:'computeAmount'.repeat(4),line:20+i,label:'调整精度',reason}))}
+ const challenges=[{executed:[1,2],yes:[1],no:[2],file:'Order.java',line:4,method:'price',label:'折扣阈值',initial:'detected',hits:[1]},
+  {executed:[2],yes:[],no:[2],file:'Order.java',line:8,method:'price',label:'折扣下界',initial:'survived',after:'detected',extraHits:[1]},
+  {executed:[1],yes:[],no:[],file:forged,line:16,method:'price',label:'等值边界',initial:'survived',after:'survived'}]
  await send('review',{...seq,phase:'complete',isolated:{...locked,status:'pass',initial:2,total:3,covered:2,strengthened:true,
   rows:[...rows,{...rows[0],extra:true,supplement:true}],passed:3,failed:0,detail:'独立断言已通过。',extraSource:source,extraDigest:locked.digest,
-  mutation:{phase:'done',initial:1,improved:1,survived:1,inconclusive:0,items:challenges}}})
+  origin:'本机规则',modelAttempts:0,mutation:{coverage,method:'local',phase:'done',initial:1,improved:1,survived:1,inconclusive:0,items:challenges}}})
  const audit=p.locator('.mutationPanel')
  await audit.waitFor()
- assert.deepEqual(await audit.locator('li > b').allTextContents(),['首次检出','补强后检出','未检出'])
+ assert.deepEqual(await audit.locator(':scope > ul > li > b').allTextContents(),['首次检出','补强后检出','未检出'])
  assert.match(await audit.innerText(),/检出 2 \/ 3/)
+ assert.match(await audit.innerText(),/候选 8 处，已定位 7 处，实际命中 6 处，选取 3 处/)
+ assert.match(await audit.innerText(),/未能定位 1 处.*未命中 1 处.*按业务约定排除 1 处.*受本轮预算限制 2 处/)
+ assert.deepEqual(await audit.locator('.pathEvidence').allTextContents(),[
+  '原断言命中 第 1、2 项 · 条件成立 第 1 项 · 条件不成立 第 2 项',
+  '原断言命中 第 2 项 · 条件成立 未观察到 · 条件不成立 第 2 项','原断言命中 第 1 项'])
+ assert.match(await box.innerText(),/补强方式.*本机规则.*补强模型请求 0 次/)
+ await audit.locator('.pathSummary summary').click()
+ assert.equal(await audit.locator('.pathSummary li').count(),3)
+ assert.match(await audit.innerText(),/本轮只比较整数百分数换算的数值/)
  assert.match(await box.innerText(),/初次 2 项，补强新增 1 项/)
  assert.match(await box.innerText(),/另有 1 项未生成/)
  assert.match(await box.innerText(),/原计划已覆盖 2 \/ 3 项/)
@@ -255,15 +269,23 @@ try{
   await size(width)
   await audit.scrollIntoViewIfNeeded()
   await capture('mutation',width)
-  assert.ok(await audit.evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+  assert.ok(await audit.evaluate(el=>[el,...el.querySelectorAll('li,li div,small,details,summary')].every(e=>e.scrollWidth<=e.clientWidth+2)))
  }
+ await send('review',{...seq,phase:'complete',isolated:{...locked,status:'pass',modelAttempts:1,origin:'独立模型',
+   mutation:{phase:'done',initial:0,improved:0,survived:0,inconclusive:0,method:'model',items:[]}}})
+ await box.getByText(/补强模型请求 1 次/).waitFor()
+ assert.equal(await audit.locator('.pathSummary').count(),0)
+ await send('review',{...seq,phase:'complete',isolated:{...locked,status:'pass',modelAttempts:0,
+   mutation:{phase:'incomplete',initial:0,improved:0,survived:0,inconclusive:0,method:'none',coverage:{verified:false},items:[]}}})
+ await audit.getByText(/未能核实执行路径/).waitFor()
+ assert.match(await box.innerText(),/未发起补强/)
  await send('review',{...base,tag:'no-plan',phase:'writing',plan:{cases:[],reason:'未能完成规划。'}})
  await p.getByText('开发前方案未完成',{exact:true}).waitFor()
  assert.equal(await panel.count(),0)
  assert.equal(await box.count(),0)
  assert.equal(await audit.count(),0)
  assert.deepEqual(errors,[])
- console.log('已验证按技术栈授权、独立规划与复验、前后结果、源码安全显示、两种窗口宽度及失败时不沿用旧方案。')
+ console.log('已验证按技术栈授权、实际路径、补强来源、独立规划与复验、前后结果、源码安全显示、两种窗口宽度及失败时不沿用旧方案。')
 }finally{
  try{await app?.close()}finally{await rm(work,{recursive:true,force:true,maxRetries:4})}
 }
