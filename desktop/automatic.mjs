@@ -1,5 +1,6 @@
 // A project grant belongs to the native process. A separate review is created
 // from each clean suite, so a repair allowance can never carry to another task.
+import {reviewFailure} from './reviewer.mjs'
 import {validMethod} from './trust.mjs'
 import {validOrigin} from '../tracker/bridge.mjs'
 import {demand} from './demand.mjs'
@@ -91,11 +92,11 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   }
   latest=receipt
   const consult=independent?async input=>{
-   if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw Error()
-   const executable=await store.reviewer(checked)
-   if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw Error()
+   if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
+   const executable=await store.reviewer(checked).catch(()=>null)
+   if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
    const current=await refresh()
-   if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw Error()
+   if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw reviewFailure('permission')
    return reviewer({...input,executable})
   }:null
   let round

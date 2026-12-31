@@ -823,6 +823,7 @@ function secondView(){
  if(!o)return ''
  const label={impact:'可能影响旧功能',gap:'发现待验场景',none:'未发现明确遗漏',uncertain:'业务条件待确认',skipped:'本轮未完成'}[o.kind]
  return `<section class="opinion"><b>独立 AI 审查 · ${safe(label)}</b>${o.seconds?'<small>耗时 '+Number(o.seconds)+' 秒 · 送审 '+Number(o.included)+' 项，审查时新增 '+Number(o.total)+' 项 · 对照 '+Number(o.compared)+' 条历史规则</small>':''}
+  ${o.kind==='skipped'&&o.coverage?'<small>已选取 '+Number(o.coverage.addedIncluded)+' 项新增用例和 '+Number(o.selectedRules)+' 条历史规则。未取得可用结论。</small>':''}
   ${o.coverage?'<small>对照原有用例 '+Number(o.coverage.existingIncluded)+' 项 · 候选 '+Number(o.coverage.existingEligible)+' 项'+(o.coverage.truncated?' · 仅审查所选片段':'')+'</small>':''}
   ${o.anchored?'<p><strong>与已有用例的区别</strong>　'+safe(o.difference)+'</p><small>相关实现 '+safe(o.implementation)+' · 对照用例 '+safe(o.nearest)+'</small>':''}
   ${o.priorSummary?'<p><strong>关联旧规则</strong>　'+safe(o.priorSummary)+'</p>':''}

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,rm,readFile,realpath,stat} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {reviewPrompt,parseOpinion,opinionReply,runReviewer} from '../desktop/reviewer.mjs'
+import {reviewPrompt,parseOpinion,opinionReply,runReviewer,reviewReason,reviewFailure} from '../desktop/reviewer.mjs'
 import {feedbackJSON} from '../tracker/bridge.mjs'
 
 const request={origin:'direct',text:'普通会员订单满一百元减十元。'}
@@ -194,4 +194,26 @@ test('对照未变的旧断言时只透传待证输入与结果，不泄漏引�
  const reply=opinionReply(opinion)
  assert.equal(reply.decision,'block')
  for(const data of [impact.basis,opinion.nearest,opinion.implementation,impact.difference])assert.ok(!reply.reason.includes(data))
+})
+
+test('诊断只显示本机阶段和建议，不回显进程或模型返回的原始错误',()=>{
+ for(const stage of ['prepare','permission','dispatch','runtime','timeout','missing','format','safety']){
+  const e=reviewFailure(stage)
+  e.message='这是不应发送的原始返回'
+  const label=reviewReason(e,'runtime')
+  assert.ok(label.length>10)
+  assert.ok(!label.includes(e.message))
+ }
+ assert.match(reviewReason(Error('异常文字'),'prepare'),/选取/)
+ assert.match(reviewReason({reviewFailure:'__proto__'},'runtime'),/登录/)
+})
+test('仅用于显示的业务解释支持请求、链接等词，操作指令与长号码仍不得转发',()=>{
+ const result=parse({...empty(),summary:'客服链接保留分机；收件人名称不变。',reason:'请求中提到的场景均有对应断言。'})
+ assert.equal(result.kind,'none')
+ assert.equal(parse({...empty(),reason:'用户界面中保留分机"007"，国内和国际分别有断言。'}).kind,'none')
+ assert.equal(opinionReply(result),undefined)
+ assert.throws(()=>parse({...gap,scenario:'打开链接并写入文件。'}),{reviewFailure:'safety'})
+ assert.throws(()=>parse({...gap,scenario:'客服电话为 123 4567。'}),{reviewFailure:'safety'})
+ assert.throws(()=>parse({...gap,summary:'客服电话为 123 4567。'}),{reviewFailure:'safety'})
+ assert.throws(()=>parse({...gap,prior:8}),{reviewFailure:'format'})
 })

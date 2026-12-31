@@ -15,7 +15,7 @@
 
 ## 1. 打开应用，先看一份现成的报告
 
-在 [v0.12.1 下载页](https://github.com/BMWMWM/intent-review/releases/tag/v0.12.1)选择对应系统的**编程验收助手**，再下载[订单导出练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.12.1/order-example.zip)。如果下载的是项目源码，按[项目首页的运行说明](../README.md)启动应用，练习文件就在 [examples/订单导出](../examples/订单导出/)。
+在 [v0.12.2 下载页](https://github.com/BMWMWM/intent-review/releases/tag/v0.12.2)选择对应系统的**编程验收助手**，再下载[订单导出练习包](https://github.com/BMWMWM/intent-review/releases/download/v0.12.2/order-example.zip)。如果下载的是项目源码，按[项目首页的运行说明](../README.md)启动应用，练习文件就在 [examples/订单导出](../examples/订单导出/)。
 
 - **Mac** 适用 Apple 芯片和 macOS 13 及以上版本。解压后把 `编程验收助手.app` 放到固定位置再打开，例如“应用程序”文件夹。
 - **Windows** 适用 x64。完整解压后在解压目录内打开 `编程验收助手.exe`，保留旁边的文件和子目录。
@@ -112,7 +112,7 @@ const selected = filter(dept)
 | **待核对场景** | 查看临界值两侧、其他枚举值、空值、异常和条件组合。点 **复制核对清单**，请开发者核对预期和已有断言，尤其要确认是否通过其他方式测过。 |
 | **可生成测试** | 查看有明确输入和预期结果的文档示例及参数组合。已有相同输入的 Python 样例可展开查看。生成前核对勾选项和底部的已选数量，搜索只筛选显示内容。 |
 
-**先用阶梯折扣练习试一次。** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.12.1/examples-multilang.zip)，把 [Maven 阶梯折扣](../examples/Maven阶梯折扣/) 文件夹复制到可写位置。只打开含 `pom.xml` 的副本。需要 JDK 17 及以上版本和 Maven，可先看[运行环境说明](#framework)。
+**先用阶梯折扣练习试一次。** 解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.12.2/examples-multilang.zip)，把 [Maven 阶梯折扣](../examples/Maven阶梯折扣/) 文件夹复制到可写位置。只打开含 `pom.xml` 的副本。需要 JDK 17 及以上版本和 Maven，可先看[运行环境说明](#framework)。
 
 1. 点 **工程测试**，确认框架为 Maven，点 **使用默认环境**，核对后点 **允许工程测试**。原有三条测试分别检查 80、150、220 元，预期都通过。
 2. 点 **源码分析**，筛选 `Discount.java`。原有测试没有检查刚好 100 元的情况，而方法注释明确写着 `discount(100) => 10`。核对这条预期后，勾选对应测试。
@@ -152,7 +152,7 @@ const selected = filter(dept)
 
 ### 从输入和预期结果生成测试
 
-解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.12.1/examples-multilang.zip)，复制一个练习子文件夹，在助手中单独打开这个副本。不要选择包含所有练习的上层目录。
+解压[多语言练习合集](https://github.com/BMWMWM/intent-review/releases/download/v0.12.2/examples-multilang.zip)，复制一个练习子文件夹，在助手中单独打开这个副本。不要选择包含所有练习的上层目录。
 
 | 练习 | 业务规则 | 首次运行时需要关注 |
 | --- | --- | --- |
@@ -247,6 +247,8 @@ class DiscountTest(unittest.TestCase):
 | 没有发现明确遗漏 | 查看实际送审的方法数、相关片段和测试报告。仍需关注未送审的逻辑、间接调用及预期不明确的场景。 |
 
 **审查如何工作**　启用独立审查后，本轮新增测试或修复复验通过时，助手可用本机已登录的 Codex 创建一次临时只读会话，最多等待 90 秒。优先核对直接提交的原文，也可使用与本轮引文一致的[发送端回执](../tracker/README.md#sender-receipt)。仅有引文、缺少可核对的实现或新增断言、审查时工程已变化等情况都不能产生可自动使用的意见。独立审查与本地规则共用一次追加验证机会，补测和修复由原会话执行。没有明确预期或已有足够证据时，原会话可不追加测试。已用过一次修复机会时不会重复修复。
+
+**如果审查显示未完成**　查看本轮选取的新增用例数、旧用例数、规则数和未完成原因。选取成功不保证模型已收到材料。接入失效时先核对项目及授权，调用失败时检查本机登录与网络。格式或文字未通过核对时不会转发模型意见。自动提取的规则会避开带完整长号码的用例描述。
 
 **传统 Java 工程**　新增文件里继承 `TestCase` 或其常见子类的 `public void test…()` 方法也可用于独立审查。只有包名、类名和方法与报告唯一匹配并通过，才会选取。旧文件改动仍需单独核对。
 

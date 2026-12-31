@@ -1,5 +1,5 @@
 import {javaInsertions} from './evidence-methods.mjs'
-import {opinionReply} from './reviewer.mjs'
+import {opinionReply,reviewReason} from './reviewer.mjs'
 import {reviewContext} from './review-context.mjs'
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
@@ -180,7 +180,11 @@ ${marker}`
   const tests=added.slice(0,20).map(c=>norm(c.name))
   const evidence=(audit?.rows||[]).filter(r=>r.state==='evidence').map(r=>r.title)
   const descriptionsOnly=added.map(c=>descriptions.get(c.name)).filter(Boolean)
-  const choices=[opinion?.summary,evidence.slice(0,3).join('。'),descriptionsOnly.slice(0,3).join('。'),...descriptionsOnly]
+  // Case descriptions sometimes include a full address or number. Keep
+  // business conditions, not individual identifiers, in the reusable rule.
+  const reusable=s=>!!s&&!/(?:\p{Nd}[ ()+.-]*){7}/u.test(s.normalize('NFKC'))
+  const safeEvidence=evidence.filter(reusable),safeDescriptions=descriptionsOnly.filter(reusable)
+  const choices=[opinion?.summary,safeEvidence.slice(0,3).join('。'),safeDescriptions.slice(0,3).join('。'),...safeDescriptions].filter(reusable)
   const summary=choices.find(s=>s&&s.length<=200&&s!==request.text)
   if(summary)return {summary,tests}
  }
@@ -207,8 +211,9 @@ ${marker}`
    return
   }
   inform('checking','正在用独立的只读会话核对业务条件、遗漏与旧功能影响。')
+  let context
   try{
-   const context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added:executedAdditions,memories,rules,original:original.rows,executed:suite.rows})
+   context=await reviewContext({request,project,baseline:{...baseline,originalTests:prior},state:receipt,added:executedAdditions,memories,rules,original:original.rows,executed:suite.rows})
    guard()
    if(!context.tests.length||!context.implementations.length){
     opinion={kind:'skipped',reason:'没有足够的可核实源码与新增断言，未调用模型。'}
@@ -216,8 +221,9 @@ ${marker}`
     const result=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
     opinion={...result,coverage:context.coverage,included:context.tests.length,total:executedAdditions.length}
    }
-  }catch{
-   opinion={kind:'skipped',reason:'独立审查不可用、结果不完整或超时。本轮只显示本地核对结果。'}
+  }catch(error){
+   opinion={kind:'skipped',reason:reviewReason(error,context?'runtime':'prepare'),
+    coverage:context?.coverage,selectedRules:context?.history.length}
   }
   guard()
   if((await snapshot()).snapshot!==receipt.snapshot)throw Error('独立审查期间工程已变化，未使用旧结论。')

@@ -782,3 +782,18 @@ test('复验后用最新状态选片，首轮失败的方法也必须交给独�
   assert.equal(f.history.length,1)
  }
 })
+
+test('审查未完成时保留选片统计，回退规则不写入长号码样例或异常原文',async t=>{
+ const f=await fixture(t,{memory:true,opinion:async()=>{throw Error('不应回显此原文')},steps:[{names:first,byFile:true}]})
+ await f.mode.begin()
+ await f.prompt('订单超过五十元免运费。')
+ await f.add('test_first')
+ await f.event('stop','验收用例 test_first 收货联系电话为 123 4567')
+ await f.ready()
+ const {opinion}=f.review.at(-1)
+ assert.equal(opinion.kind,'skipped')
+ assert.equal(opinion.coverage.addedIncluded,1)
+ assert.equal(opinion.selectedRules,0)
+ assert.doesNotMatch(opinion.reason,/不应回显/)
+ assert.doesNotMatch(JSON.stringify(f.history),/123 4567/)
+})
