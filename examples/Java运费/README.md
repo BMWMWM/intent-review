@@ -2,7 +2,7 @@
 
 订单满 50 元免运费，不满 50 元收 6 元运费。括号里是订单金额，返回值是运费，单位都是元。此练习使用单文件测试，无需接入开发工具。运行授权只限本轮。如需尝试按项目开启 Codex 自动验收，请使用合集中的 Maven 阶梯折扣或 Gradle 配送费。
 
-1. 准备好 JDK 11 或更高版本，用[编程验收助手 v0.15.2](https://github.com/BMWMWM/intent-review/releases/tag/v0.15.2)单独打开含 `Shipping.java` 的练习副本。点 **添加要求**，粘贴下面三行。
+1. 准备好 JDK 11 或更高版本，用[编程验收助手 v0.15.3](https://github.com/BMWMWM/intent-review/releases/tag/v0.15.3)单独打开含 `Shipping.java` 的练习副本。点 **添加要求**，粘贴下面三行。
 
 ```text
 Shipping.java 的 fee(49) 应返回 6

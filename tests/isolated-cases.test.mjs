@@ -305,3 +305,42 @@ test('数值等价和明确的小数位约束分别处理，金额文本严格�
  assert.doesNotMatch(strict.source,/stripTrailingZeros/)
  await assert.rejects(run([{...entry,expression:entry.expression.replace('Locale.US','Locale.UK')}],{request:numeric,plan}))
 })
+
+test('分组错误的短金额文本只可核对明确的拒绝结果，必须逐字匹配，带引号或未约定时不建议修复',unix,async t=>{
+ const {run}=await setup(t)
+ const example='$12,34.56'
+ const entry=row(1,'AmountValidator.getInstance().validate("'+example+'", Locale.US)','null')
+ const request={origin:'prepared',text:'金额按美式格式录入，千位分组错误时应当拒绝接受。'}
+ const premise=(scenario,expected='拒绝接受')=>[amount(scenario,expected,'金额按美式格式录入')]
+ const scenario='门店在收款金额录入入口填写“$12,34.56”，逗号后的整数部分只有2位，不符合美式千位分组格式。'
+ const plan=premise(scenario)
+ const result=await run([entry],{request,plan})
+ assert.equal(result.cases.length,1)
+ assert.equal(result.cases[0].feedback,'')
+ assert.equal(parseIsolatedOutput('IR1 0 FAIL present\n',result.cases)[0].status,'fail')
+ const plain=premise('门店金额按美式格式录入$12,34.56，千位分组有误。')
+ const vague={origin:'direct',text:'金额按美式格式录入，允许使用千位分组。'}
+ assert.equal((await run([entry],{request:vague,plan:plain})).cases[0].feedback,'')
+ for(const bad of ['12,34.56','$12,34.5','$12,3.56','$12,3456.56','$12,345.56','-$12,34.56','a$12,34.56','$12,34.56;evil']){
+  await assert.rejects(run([{...entry,expression:entry.expression.replace(example,bad)}],{request,plan}))
+ }
+ for(const denied of ['不拒绝接受','并非拒绝接受','拒绝接受但可以正常录入','拒绝接受，也允许提交']){
+  await assert.rejects(run([entry],{request,plan:premise(scenario,denied)}))
+ }
+ await assert.rejects(run([{...entry,expected:'present'}],{request,plan:premise(scenario,'允许录入。')}))
+ await assert.rejects(run([{...entry,expected:'1234.56'}],{request,plan:premise(scenario,'金额为1234.56。')}))
+})
+
+test('批量和前台映射到同一表达式只执行首项，预期冲突整组作废，补强不得重复占位',unix,async t=>{
+ const {run}=await setup(t)
+ const request={origin:'direct',text:'美式格式退款金额可以不带美元符号，批量导入和前台录入都应当保留负号，保留两位小数。'}
+ const plan=['批量导入','前台录入'].map(channel=>amount('门店退款金额按美式格式'+channel+' -1,234.569 美元。','退款金额为 -1234.56 美元。','批量导入和前台录入都应当保留负号'))
+ const expr='AmountValidator.getInstance().validate("-1,234.569", Locale.US)'
+ const first=row(1,expr,'-1234.56'),other=row(2,expr.replace('Locale.US','Locale . US'),'-1234.56')
+ const previous=await run([other,first],{request,plan})
+ assert.deepEqual(previous.cases.map(c=>c.planIndex),[0])
+ assert.equal((previous.source.match(/\.validate\(/g)||[]).length,1)
+ const mismatch={...plan[1],expected:'退款金额为 -1234.55 美元。'}
+ await assert.rejects(run([first,{...other,expected:'-1234.55'}],{request,plan:[plan[0],mismatch]}))
+ await assert.rejects(run([{...other,basis:plan[1].basis,scenario:'',expectation:''}],{request,plan,previous,survivors:[]}))
+})

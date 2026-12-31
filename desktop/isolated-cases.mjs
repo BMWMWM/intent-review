@@ -158,7 +158,14 @@ const period=s=>/^P(?=\d)(?:\d{1,3}Y)?(?:\d{1,3}M)?(?:\d{1,3}W)?(?:\d{1,3}D)?$/.
 // Literal data is limited to short synthetic scalar values. Do not
 // admit arbitrary format strings, expressions, paths or escape sequences.
 const formattedNumber=/^[+-]?[$€£¥]?(?:\d{1,6}|\d{1,3}(?:[.,]\d{3}){1,2})(?:[.,]\d{1,6})?(?:%|[A-Za-z])?$/
+// Syntax of a bounded negative fixture, not validation of actual money.
+// The surrounding grammar still only admits literals, not arbitrary Java.
+const malformedGrouping=s=>/^[+-]?[$€£¥]?\d{1,3},\d{1,2}\.\d{1,3}$/.test(s)&&s.replace(/\D/g,'').length<=8
+function exactGrouping(text,token){
+ return [...text.matchAll(/[a-zA-Z0-9_+$€£¥%.-]+(?:,\d[\d.a-zA-Z_]*)*/g)].some(m=>m[0]===token)
+}
 function validLiteral(s){
+ if(malformedGrouping(s))return true
  if(s===''||formattedNumber.test(s)&&s.replace(/\D/g,'').length<=8)return true
  if(numberPattern.test(s)||/^[A-Z]{3}(?: -?\d{1,6}(?:\.\d{1,6})?)?$/.test(s)||time.test(s))return true
  const pair=s.split('/')
@@ -285,6 +292,9 @@ function polarity(method,text){
  const accept='落在有效范围|在允许范围内|在有效范围内|合格|有效值|接收|可用|合法|有效|通过|成功|接受|允许|可以录入|可以入库|可入库|可录入|符合|在范围内|满足|范围之内|区间内|通过校验|可提交'
  if(['isInRange','minValue','maxValue','isValid','validate'].includes(method)){
   if(/不确定|是否|可能|不必|未必|不得不|不能不|不是不|不一定|未说明|视情况|不要求|不拒绝/.test(text))return null
+  // “拒绝接受” is a single denial. Do not reinterpret a double
+  // negative, a qualified statement or a second contradictory clause.
+  if(/拒绝(?:接受|接收)/.test(text))return /^(?:应|应当|应该|必须|一律|系统应)?拒绝(?:接受|接收)(?:该金额|该输入|此金额|此输入)?[。！!]?$/u.test(text)?'false':null
   const negative=/不(?:应|能|该|可|予|被|得|再|在|会|允许|应当|应该){0,3}(?:合法|有效|接受|入库|录入|提交|通过|成功|允许|范围内|区间内|符合|满足|计入)|拒绝|未通过|无效|非法|超出范围|不在范围|范围外|区间外|校验失败|校验不通过|为空|返回空/.test(text)
   const positive=new RegExp(accept).test(text.replace(/不[^,，。、;；]{0,16}|未通过|无效|非法/g,''))
   if(negative&&positive)return null
@@ -388,6 +398,7 @@ function scalarInput(s){
  return {currency,number:s.replace(/[,$€£¥%]/g,'')}
 }
 function scalarMatches(scenario,token){
+ if(malformedGrouping(token))return exactGrouping(scenario,token)
  if(token==='')return /空字符串|空文本|空白|未填/.test(scenario)
  const {currency,number}=scalarInput(token)
  if(currency&&!scenario.includes(currency))return false
@@ -427,7 +438,17 @@ function rangeArgs(result,scenario){
  }
  return true
 }
-function groundedInput(item,result){
+function groundedInput(item,result,assertion){
+ // An intentionally invalid grouping must appear verbatim in an explicit
+ // format scenario and be the sole text argument of the final validator.
+ const malformed=result.atoms.filter(malformedGrouping)
+ if(malformed.length){
+  const token=malformed[0]
+  if(result.atoms.length!==1||result.lastArgs?.[0]?.code!=='"'+token+'"'||
+    !/分组|千位|逗号/.test(item.scenario)||!exactGrouping(item.scenario,token)||
+    !(result.method==='validate'&&assertion==='null'||result.method==='isValid'&&assertion==='false'))return false
+ }
+
  const scenario=normalized(item.scenario).replaceAll('−','-')
  if(result.lastArgs&&['isInRange','minValue','maxValue'].includes(result.method)&&!rangeArgs(result,scenario))return false
  if(/\.validate\(|\.isValid\(/.test(result.code)&&!result.atoms.some(a=>date(a))){
@@ -445,6 +466,10 @@ function groundedInput(item,result){
  return result.atoms.length>0
 }
 function safeFeedback(item,result,request){
+ if(result.atoms.some(malformedGrouping)&&
+   (item.prior||!/(?:分组|千位|逗号)[^。；\n]{0,14}(?:不正确|有误|错误|不合法|不规范|非法|异常|不合规|不符合)[^。；\n]{0,8}(?:应当拒绝|必须拒绝|应拒绝|不接受|不得接受|不允许)/.test(request.text)||
+    /[“”「」"‘’']/.test(item.scenario)))return ''
+
  if(!item.feedback||/冲突待定|可能|尚未|不明确|未说明|视情况|如果允许/.test(item.expected))return ''
  if(item.prior&&/改为|更改|取代|替换|不再|取消原|以本次|作废|废弃/.test(request.text))return ''
  const feedback=(item.scenario+' 预期为'+item.expected).replace(/\$(?=\d)/g,'美元')
@@ -532,7 +557,7 @@ async function generate({executable,request,plan,project,state,signal,timeoutMs=
   try{
    const result=expression(raw,api)
    const fingerprint=expressionHash(result.code)
-   if(hashes.has(fingerprint)||!anchored(result,assertion,item)||!groundedInput(item,result))continue
+   if(hashes.has(fingerprint)||!anchored(result,assertion,item)||!groundedInput(item,result,assertion))continue
    // A new, inferred expectation illuminates a gap but cannot independently
    // authorize a change to business code. Keep the original evidence intact.
    const feedback=supplement?'':safeFeedback(item,result,input)
@@ -545,8 +570,17 @@ async function generate({executable,request,plan,project,state,signal,timeoutMs=
     expressionHash:fingerprint,supplement,type:result.type,assertion:target,ignoreScale,feedback,result})
   }catch(error){if(error?.reviewFailure!=='safety')throw error}
  }
- // Do not accept duplicate probes with conflicting or duplicated oracles.
- const unique=accepted.filter(item=>accepted.filter(v=>v.expressionHash===item.expressionHash).length===1)
+ // One expression is evidence for one plan item only. Identical oracles
+ // keep their first plan index. Disagreement invalidates the whole group.
+ const groups=new Map()
+ for(const item of accepted){
+  const key=item.expressionHash
+  if(!groups.has(key)){groups.set(key,item);continue}
+  const first=groups.get(key)
+  if(first&&(first.assertion!==item.assertion||first.type!==item.type||
+    first.ignoreScale!==item.ignoreScale))groups.set(key,null)
+ }
+ const unique=[...groups.values()].filter(Boolean)
  if(!unique.length)throw reviewFailure('ungrounded')
  return {...render(unique),cases:unique.map(({result,...row})=>row),seconds}
 }

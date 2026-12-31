@@ -249,6 +249,7 @@ try{
  assert.match(await audit.innerText(),/检出 2 \/ 3/)
  assert.match(await box.innerText(),/初次 2 项，补强新增 1 项/)
  assert.match(await box.innerText(),/另有 1 项未生成/)
+ assert.match(await box.innerText(),/原计划已覆盖 2 \/ 3 项/)
  assert.equal(await p.locator('#unexpected-node').count(),0)
  for(const width of [390,1230]){
   await size(width)

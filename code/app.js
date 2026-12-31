@@ -887,6 +887,7 @@ function isolationView(){
  const missing=Number(proof.planned)-Number(proof.covered??proof.total)
  const detail=proof.total?'已生成 '+Number(proof.total)+' 项，对应方案共 '+Number(proof.planned)+' 项。'+
   (missing>0?'另有 '+missing+' 项未生成可核对的独立断言。':''):''
+ const plans=proof.total?'原计划已覆盖 '+Number(proof.covered??proof.total)+' / '+Number(proof.planned)+' 项。':''
  const version=proof.digest?'<small>测试摘要　'+safe(proof.digest.slice(0,12))+(proof.retest?' · 沿用修复前断言':'')+'</small>':''
  const showCode=s=>s.split('\n').map(l=>'<span>'+safe(l)+'</span>').join('\n')
  const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+showCode(proof.source)+'</code></pre></details>':''
@@ -894,7 +895,7 @@ function isolationView(){
   '</summary><pre><code>'+showCode(proof.extraSource)+'</code></pre></details>':''
  const gain=proof.strengthened&&proof.total?'初次 '+Number(proof.initial)+' 项，补强新增 '+Number(proof.total-proof.initial)+' 项。':''
  return '<details class="demandAudit isolatedPanel" open><summary>'+title+counts+'</summary>'+
-  '<p>'+gain+detail+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+booster+
+  '<p>'+gain+detail+plans+safe(proof.detail)+'</p>'+version+(rows?'<ul>'+rows+'</ul>':'')+code+booster+
   '<p>与工程报告分开统计。只在本轮保留，不计入项目测试总数。</p></details>'
 }
 function planView(){
