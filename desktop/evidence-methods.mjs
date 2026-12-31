@@ -45,6 +45,12 @@ function skeleton(src,python,onComment){
 
 const testMethod=/^@(?:org\.junit\.(?:jupiter\.api\.)?)?Test\s+(?:(?:public|protected|final)\s+){0,3}void\s+([A-Za-z_]\w*)\s*\(\s*\)\s*(?:throws\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?$/
 
+// Older suites use a TestCase subclass with public no-argument methods.
+// Use that convention for review snippets only, after the runner has
+// identified a unique passing class and method. Never approve edits to
+// an old file on this basis or treat inheritance as known fixture data.
+const legacyMethod=/^public\s+(?:final\s+)?void\s+(test\w+)\s*\(\s*\)\s*(?:throws\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?$/
+
 // Restrict optional fixture context to simple declaration syntax.
 // Work from the same comment/literal-masked text as method discovery. No
 // method invocation is evaluated and no additional source is opened.
@@ -99,7 +105,7 @@ function fixtureFields(code,fields){
 }
 
 function javaLayout(code,type,withFields){
- let depth=0,pos=0,inClass=false,pending
+ let depth=0,pos=0,inClass=false,pending,legacy=false
  const found=[],fields=[]
  let matched=0,safe=true,classes=0
  for(const {0:s,index:i} of code.matchAll(/[{};]/g)){
@@ -119,12 +125,13 @@ function javaLayout(code,type,withFields){
     inClass=header.match(/^(?:(?:public|final)\s+){0,2}class\s+([\w$]+)(?:\s+extends\s+[\w.]+)?$/)?.[1]===type
     if(inClass){
      matched++
+     legacy=withFields&&/\bextends\s+(?:[\w$]+\.)*(?:[A-Z]\w*)?TestCase$/.test(header)
      if(/\bextends\b/.test(header))safe=false
     }
     pos=i+1
    }else if(depth===1&&inClass){
     const header=code.slice(pos,i)
-    const match=testMethod.exec(header.trim())
+    const match=testMethod.exec(header.trim())||(legacy&&legacyMethod.exec(header.trim()))
     if(match)pending={name:match[1],start:pos+header.search(/\S/)}
    }
    depth++

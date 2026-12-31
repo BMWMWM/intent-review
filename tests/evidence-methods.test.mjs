@@ -292,3 +292,24 @@ test('普通测试内可插入带两个覆写方法的匿名对象，仍只识�
   old.replace('check(localBook);',method+'\ncheck(localBook);')
  ])assert.equal(javaInsertions(old,bad),null,bad)
 })
+
+test('新文件中传统 JUnit 的公开无参方法仅供复核，仍核对类名和唯一通过结果',async t=>{
+ const f=await setup(t)
+ const body='public void testDeliveryArea() throws InvalidAreaException { assertEquals(0, fee(80)); }'
+ const rows=[report('testDeliveryArea')]
+ for(const parent of ['TestCase','junit.framework.TestCase','BillingTestCase']){
+  const src=unit(body).replace('DeliveryTest {','DeliveryTest extends '+parent+' {')
+  const state=await f.put({[java]:src})
+  assert.deepEqual(await f.read(state,rows,{fields:true}),[{name:rows[0].name,body,fields:''}])
+  assert.deepEqual(await f.read(state,rows),[])
+  for(const bad of [[...rows,...rows],[report(rows[0].name,'other.DeliveryTest')],[{...rows[0],status:'skipped'}]]){
+   assert.deepEqual(await f.read(state,bad,{fields:true}),[])
+  }
+  assert.ok(!javaInsertions(src.replace(body,''),src))
+ }
+ for(const bad of [body.replace('void','static void'),body.replace('public','private'),body.replace('()','(int n)'),body.replace('testDeliveryArea','deliveryArea')]){
+  const state=await f.put({[java]:unit(bad).replace('DeliveryTest {','DeliveryTest extends TestCase {')})
+  assert.deepEqual(await f.read(state,[...rows,report('deliveryArea')],{fields:true}),[])
+ }
+ assert.deepEqual(await f.read(await f.put({[java]:unit(body)}),rows,{fields:true}),[])
+})

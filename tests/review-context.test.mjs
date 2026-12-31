@@ -132,6 +132,33 @@ class PhoneNumberFormat {
  assert.doesNotMatch(JSON.stringify(got),/987|3210|PRIVATE|DO_NOT_SEND/)
 })
 
+test('新文件中传统 Java 测试支持继承和受检异常，保留四条新断言与唯一旧证据',async t=>{
+ const before='src/test/java/shop/PreviousTest.java'
+ const f=await fixture(t,{
+  [before]:'package shop;\npublic class PreviousTest extends TestCase {\n'+
+   ' public void testOld() throws NumberParseException { assertEquals(100, service.total(100)); }\n}',
+  [charge]:price.replace('total(int cents)','total(int cents) throws NumberParseException'),
+  'src/main/java/shop/NumberParseException.java':'class NumberParseException { int unrelated() { return 87654; } }'})
+ const names=['testLimit','testBelow','testAbove','testZero']
+ const original=[row('testOld','shop.PreviousTest')],added=names.map(n=>row(n))
+ for(const parent of ['TestCase','TestMetadataTestCase']){
+  const state=await f.put({[proof]:'/* fixture */\npackage shop;\nimport junit.framework.TestCase;\n'+
+   'public class ChargeTest extends '+parent+' {\n'+
+   ' private final Charge service = Charge.getInstance();\n'+
+   names.map((n,i)=>' public void '+n+'() throws NumberParseException {\n    assertEquals('+i+', service.total('+i+'));\n }').join('\n')+
+   '\n public void testSkipped() { assertEquals(774, service.total(774)); }\n}'})
+  const rules=[{summary:'历史订单金额不变',tests:['testOld']}]
+  const got=await f.read(state,{original,added,executed:[...original,...added,row('testSkipped','shop.ChargeTest','skipped')],rules})
+  assert.deepEqual(got.tests.map(x=>x.name),names)
+  assert.equal(got.coverage.addedIncluded,4)
+  assert.deepEqual(got.existing.map(x=>x.name),['testOld'])
+  assert.deepEqual(got.history,rules)
+  assert.deepEqual(got.implementations.map(x=>x.file),['Charge.java'])
+  assert.match(got.implementations[0].code,/Rules.payable/)
+  assert.doesNotMatch(JSON.stringify(got),/87654|774|testSkipped/)
+ }
+})
+
 test('Python 复用两次都执行的同一入口断言，拒绝变更和存在多份同路径声明的来源',async t=>{
  const previous='import shipping\ndef test_first():\n    assert shipping.fee(50)==0\n'
  const f=await fixture(t,{'test_first.py':previous,'shipping.py':'def fee(x):\n    return 0\n'})

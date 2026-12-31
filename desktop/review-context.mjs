@@ -456,9 +456,14 @@ export async function reviewContext({request,project,baseline,state,added,memori
   const item=testContext(method,mask)
   if(!item||size(result.tests)+size(item)>8250)continue
   result.tests.push(item)
-  const selected=lex(item.code,/^\s*(async )?def\s/.test(method.body))
-  if(selected)assertions.push(selected.plain)
-  if(selected)for(const sym of symbols(selected.plain))if(sym!==method.name&&!noise.has(sym))terms.add(sym)
+  const py=/^\s*(async )?def\s/.test(method.body)
+  const selected=lex(item.code,py)
+  if(!selected)continue
+  // A checked exception in the declaration does not by itself make the
+  // exception class business logic exercised by the assertions.
+  const plain=py?selected.plain:selected.plain.replace(/\bthrows\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*(?=\{)/g,'')
+  assertions.push(plain)
+  for(const sym of symbols(plain))if(sym!==method.name&&!noise.has(sym))terms.add(sym)
  }
  coverage.addedIncluded=result.tests.length
  if(coverage.addedIncluded<added.length)coverage.truncated=true
@@ -508,7 +513,8 @@ export async function reviewContext({request,project,baseline,state,added,memori
  }
  const cap=Math.max(1000,Math.min(5500,Math.floor((21500-size(result))/Math.max(1,direct.length))))
  for(const file of direct)await append(file,cap)
- const secondary=sourceFiles.filter(f=>unambiguous(f)&&!chosen.includes(f)&&linked.has(stem(f)))
+ const secondary=sourceFiles.filter(f=>unambiguous(f)&&!chosen.includes(f)&&linked.has(stem(f))&&
+  (explicit.has(stem(f))||changed.has(f)||!/(?:Exception|Error)$/.test(stem(f))))
  const relevance=f=>score(f)+(edges.get(stem(f))||0)
  secondary.sort((a,b)=>relevance(b)-relevance(a))
  if(secondary.length>4)coverage.truncated=true
