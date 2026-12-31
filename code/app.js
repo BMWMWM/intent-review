@@ -751,7 +751,11 @@ async function setupAuto(change=false){
  <div class="setupItem">${I('plug')}<div><h3>1　接入当前项目</h3><p id="autoSource">${connected?'通知配置已就绪。若刚变更配置，请在 Codex 审核。':'助手将合并项目通知。首次需在 Codex 核对并信任会话启动、指令提交和结束通知。'}</p></div></div>
  <div class="setupItem">${I('flask-conical')}<div><h3>2　自动核对测试基准</h3>
  ${choices.length>1?pick('autoTool',choices.map(k=>[k,frameworks[k]]),choices[0],'自动验收工具'):''}
- <p id="envNote"></p></div></div>
+ <p id="envNote"></p>
+ <details id="manualJvm" hidden><summary>手动填写安装位置</summary>
+ <label class="field" for="jvmPath">发行版目录或启动文件的完整路径</label>
+ <input id="jvmPath" type="text" autocomplete="off" spellcheck="false" maxlength="2048">
+ <div class="actions prefsActions">${btn('setupLocation','使用此路径开启','','soft')}</div></details></div></div>
  <div class="setupItem">${I('wand-sparkles')}<div><h3>3　自动接收下一次任务</h3><p>原会话补写测试，助手运行并核对结果。普通问答不触发修复。成功后自动等待下一轮。</p></div></div>
  <label class="checkline"><input id="autoRepair" type="checkbox"><span>允许新增用例失败时，反馈用例名并请原会话修复一次。每轮最多一次，不允许改动测试。</span></label>
  <label class="checkline"><input id="autoIndependent" type="checkbox"><span><b>独立 AI 审查</b>　开发后审查一次，临时连接失败可在时限内重连一次。使用本机 Codex 的登录与额度，将已核对的需求、必要的代码与测试片段、启用的业务摘要发送给模型服务。只读审查，不会自行改代码。</span></label>
@@ -789,7 +793,12 @@ async function setupAuto(change=false){
  $('#autoIsolated').onchange=$('#autoPlanning').onchange=$('#autoIndependent').onchange=$('#autoMemory').onchange=updateComparison
  updateComparison()
  const kind=()=>$('#autoTool')?.value||choices[0]
- const update=()=>$('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
+ const update=()=>{
+  $('#manualJvm').hidden=kind()==='pytest'
+  $('#jvmPath').value=''
+  $('#jvmPath').placeholder=kind()==='maven'?'/opt/homebrew/bin/mvn':'/opt/homebrew/bin/gradle'
+  $('#envNote').textContent=frameworks[kind()]+' · '+(kind()==='pytest'?'也可选已安装 pytest 的虚拟环境目录。':'也可选本机完整发行版目录，需 JDK 17 或更高版本。')
+ }
  if($('#autoTool'))$('#autoTool').onchange=()=>{updateComparison();update()}
  update()
  let linked=!!connected,longPrompt=!!client.planningReady
@@ -798,6 +807,8 @@ async function setupAuto(change=false){
   const repair=$('#autoRepair').checked,k=kind(),independent=$('#autoIndependent').checked,memory=$('#autoMemory').checked
   const planning=independent&&$('#autoPlanning').checked
   const isolated=planning&&k==='maven'&&$('#autoIsolated').checked
+  const location=custom==='location'?$('#jvmPath').value.trim():''
+  if(custom==='location'&&(k==='pytest'||!location.startsWith('/')))return hint('请填写以斜杠开头的完整安装路径。')
   const mutation=isolated&&$('#autoMutation').checked
   const persistComparison=(independent||memory)&&$('#autoPersistComparison').checked
   settingUp=true
@@ -809,7 +820,7 @@ async function setupAuto(change=false){
     linked=true;longPrompt=longPrompt||planning
     if($('#autoSource'))$('#autoSource').textContent='已配置。请回到 Codex 审核启动、提交与结束通知。'
    }
-   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning,isolated,mutation})
+   const answer=await host.grantFramework(tree,k,custom,{remember:true,allowRepair:repair,independent,memory,persistComparison,planning,isolated,mutation,...(location?{location}:{})})
    if(answer.cancel||tree!==project?.worktree)return
    if(!answer.ok)return hint(answer.error)
    close();go('tasks')
@@ -817,6 +828,7 @@ async function setupAuto(change=false){
   }catch{hint('未能完成设置，请核对接入与运行环境。')}
   finally{settingUp=false}
  }
+ $('[data-act=setupLocation]').onclick=()=>launch('location')
  $('[data-act=setupDefault]').onclick=()=>launch(false)
  $('[data-act=setupDirectory]').onclick=()=>launch('directory')
  $('[data-act=setupFile]').onclick=()=>launch('file')

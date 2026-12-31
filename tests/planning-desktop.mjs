@@ -54,8 +54,8 @@ try{
  const capture=async(name,width)=>{
   if(evidence)await p.screenshot({path:path.join(evidence,name+'-'+width+'.png'),scale:'css'})
  }
- const grant=async(kind,isolated,mutation=false)=>{
-  await p.click('#panel [data-act=setupDefault]')
+ const grant=async(kind,isolated,mutation=false,location='')=>{
+  await p.click(location?'#panel [data-act=setupLocation]':'#panel [data-act=setupDefault]')
   const request=await app.evaluate(({BrowserWindow})=>new Promise(resolve=>{
    const win=BrowserWindow.getAllWindows()[0],limit=Date.now()+3000
    function get(){
@@ -65,7 +65,8 @@ try{
    get()
   }))
   assert.ok(request)
-  assert.deepEqual(request.slice(0,3),[tree,kind,false])
+  assert.deepEqual(request.slice(0,3),[tree,kind,location?'location':false])
+  assert.equal(request[3].location||'',location)
   assert.equal(request[3].isolated,isolated)
   assert.equal(request[3].mutation,mutation)
   assert.ok(request[3].independent&&request[3].planning)
@@ -98,6 +99,10 @@ try{
   await mutate.check()
   await capture('settings',width)
   await grant('maven',true,true)
+  await p.click('#manualJvm summary')
+  await p.fill('#jvmPath','/opt/本机 工具/apache-maven')
+  await grant('maven',true,true,'/opt/本机 工具/apache-maven')
+  await p.click('#manualJvm summary')
   await plan.uncheck()
   await inactive()
   assert.ok(await mutate.isDisabled()&&!await mutate.isChecked())
@@ -107,6 +112,8 @@ try{
   await select.selectOption('pytest')
   await inactive()
   await grant('pytest',false)
+  assert.ok(await p.locator('#manualJvm').isHidden())
+  assert.equal(await p.inputValue('#jvmPath'),'')
   await select.selectOption('maven')
   assert.ok(await isolate.isEnabled()&&!await isolate.isChecked())
   await isolate.check()

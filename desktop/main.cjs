@@ -564,9 +564,13 @@ function initIPC(){
    if(!same())return {cancel:true}
    if(planning&&!config?.planningReady)return {ok:false,error:'请先更新并审核支持开发前规划的 Codex 提交通知。'}
    if(persistent&&!config)return {ok:false,error:'请先更新并审核 Codex 的自动验收通知配置。'}
-   const {prepareFramework}=await importFile('desktop/framework.mjs')
+   const {prepareFramework,explicitJvmEntry}=await importFile('desktop/framework.mjs')
    let executable,checked
-   if(custom){
+   if(custom==='location'){
+    if(!persistent)return {cancel:true}
+    try{executable=explicitJvmEntry(kind,automaticOptions.location)}
+    catch{return {ok:false,error:'请填写本机已安装的发行版目录或启动文件的完整路径。'}}
+   }else if(custom){
     const pick=await dialog.showOpenDialog(win,{title:kind==='pytest'?'选择已安装 pytest 的 Python 解释器或虚拟环境目录':'选择已安装的 '+labels[kind]+' 入口或发行版目录',defaultPath:root,
       properties:custom==='directory'?['openDirectory','dontAddToRecent']:['openFile','dontAddToRecent']})
     if(!same()||pick.canceled)return {cancel:true}

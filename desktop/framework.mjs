@@ -51,6 +51,18 @@ async function identity(root,file,executable=false) {
   return [actual,s.dev,s.ino,s.ctimeMs,s.mtimeMs,s.size].join(':')
 }
 
+// Only resolve the shape of an absolute JVM distribution path. The native
+// preview below must still verify the tool, JDK and project before approval.
+export function explicitJvmEntry(kind,location){
+ if(!['maven','gradle'].includes(kind)||typeof location!=='string'||!location||
+    location.length>2048||location!==location.trim()||!path.isAbsolute(location)||
+    /[\x00-\x1f\x7f\p{Cf}\u2028\u2029]/u.test(location)||/^[\\/]{2}/.test(location)||
+    location.split(/[\\/]/).includes('..')||location.includes(path.delimiter))changed()
+ const tool=kind==='maven'?(windows?'mvn.cmd':'mvn'):(windows?'gradle.bat':'gradle')
+ const file=path.normalize(location)
+ return path.basename(file)===tool?file:path.join(file,'bin',tool)
+}
+
 function installers(kind) {
   const tool=kind==='maven'?'mvn':'gradle'
   if(windows)return ['C:\\Program Files','C:\\Tools'].map(base=>path.join(base,kind,'bin',kind==='maven'?'mvn.cmd':'gradle.bat'))

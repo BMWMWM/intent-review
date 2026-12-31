@@ -4,7 +4,7 @@ import {mkdir,mkdtemp,readFile,readdir,rename,rm,stat,symlink,writeFile} from 'n
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
-import {prepareFramework,runFramework,revokeFramework} from '../desktop/framework.mjs'
+import {prepareFramework,runFramework,revokeFramework,explicitJvmEntry} from '../desktop/framework.mjs'
 import {runtimeFor} from '../desktop/runtime.mjs'
 import {digest} from '../tracker/project.mjs'
 
@@ -351,3 +351,11 @@ for(const kind of ['maven','gradle']){
     await assert.rejects(runFramework(updated),/授权/)
   })
 }
+
+test('手动输入只接受本机 JVM 发行目录或完整入口，不接受命令或越级路径',{skip:process.platform==='win32'},()=>{
+ assert.equal(explicitJvmEntry('maven','/opt/本机 工具/apache-maven/'),'/opt/本机 工具/apache-maven/bin/mvn')
+ assert.equal(explicitJvmEntry('maven','/opt/homebrew/bin/mvn'),'/opt/homebrew/bin/mvn')
+ assert.equal(explicitJvmEntry('gradle','/opt/gradle-8.13'),'/opt/gradle-8.13/bin/gradle')
+ for(const value of [null,'','../mvn','//host/share','/etc/../bin/mvn','/tmp/a\nmvn','/tmp/a:b','~/bin/mvn','mvn test'])assert.throws(()=>explicitJvmEntry('maven',value))
+ assert.throws(()=>explicitJvmEntry('pytest','/usr/bin/python'))
+})

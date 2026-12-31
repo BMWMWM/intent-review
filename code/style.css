@@ -150,3 +150,7 @@ h2,h3,p,small,.meta,.item-text,.label,.prose,td,b,.field{overflow-wrap:anywhere}
 .isolatedPanel .isolatedCode summary { font-size: 13px; cursor: pointer; }
 .isolatedPanel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; font-size: 12px; line-height: 1.65; tab-size: 2; }
 .isolatedPanel small { overflow-wrap: anywhere; }
+#manualJvm { margin-top: 8px; min-width: 0; }
+#manualJvm summary { cursor: pointer; font-size: 13px; color: var(--accent, #2458ab); }
+#manualJvm .field { display: block; margin: 10px 0 5px; }
+#manualJvm input { display: block; width: 100%; min-width: 0; }
