@@ -119,3 +119,57 @@ test('仅追踪已引用的跨包委托，循环方法只改循环外的明确�
  const amount=await fixture(t,{'retail/Stock.java':simple.replace('n>=min&&n<=max','n>=2000')})
  assert.ok(amount.candidates.every(x=>!x.year))
 })
+
+// A lower-priority direct comparison competes for the final slot with a
+// higher static priority condition reached through two layers of delegates.
+const delegates={'retail/Stock.java':`package retail; public class Stock {
+ public static boolean exact(int n){return n==7;}
+ public static boolean check(int n){return middle(n);}
+ public static boolean middle(int n){return distant(n);}
+ public static boolean distant(int n){return n>=0 && n<10;}
+}`}
+const pair='retail.Stock.exact(12) | retail.Stock.check(12)'
+async function measuredDispatch(t){
+ const f=await fixture(t,delegates,pair)
+ const direct=f.candidates.find(c=>c.kind==='equal')
+ const deep=f.candidates.find(c=>c.kind==='logic')
+ assert.equal(direct.depth,0)
+ assert.equal(deep.depth,2)
+ assert.ok(deep.priority>direct.priority)
+ f.bind()
+ return {direct,deep,record:f.record,state:f.state}
+}
+test('只剩一个名额时，直接入口优先于仅见一侧的深层逻辑',async t=>{
+ for(const value of [true,false]){
+  const {direct,deep,record,state}=await measuredDispatch(t)
+  const measured=record([hit(direct,[1],[],[1]),hit(deep,[1],value?[1]:[],value?[]:[1])])
+  assert.deepEqual(chooseCovered([deep,direct],measured,1),[direct])
+  assert.throws(()=>mutationFor(deep.id,state))
+ }
+})
+test('深层条件走过两侧时保留竞争优先级，不因调用深度被排除',async t=>{
+ const {direct,deep,record}=await measuredDispatch(t)
+ const measured=record([hit(direct,[1,2],[],[1,2]),hit(deep,[1,2],[1],[2])])
+ assert.deepEqual(chooseCovered([direct,deep],measured,1),[deep])
+})
+test('深层单向是唯一命中时仍允许选取，同时保留已有预算限制',async t=>{
+ const {direct,deep,record,state}=await measuredDispatch(t)
+ const measured=record([hit(direct,[]),hit(deep,[1],[],[1])])
+ assert.deepEqual(chooseCovered([direct,deep],measured),[deep])
+ assert.ok(mutationFor(deep.id,state))
+ assert.throws(()=>mutationFor(direct.id,state))
+})
+test('先经委托再直接调用与反序均取最浅深度，并同步更新下游优先级',async t=>{
+ for(const [method,depth] of [['distant',0],['middle',1]]){
+  const first='retail.Stock.check(12)',second='retail.Stock.'+method+'(5)'
+  const candidates=[]
+  for(const call of [first+' | '+second,second+' | '+first]){
+   const f=await fixture(t,delegates,call)
+   const targets=f.candidates.filter(c=>c.method==='distant')
+   assert.equal(targets.length,3)
+   assert.ok(targets.every(c=>c.depth===depth))
+   candidates.push(targets.map(c=>[c.kind,c.depth,c.priority]).sort())
+  }
+  assert.deepEqual(candidates[0],candidates[1])
+ }
+})

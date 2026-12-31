@@ -1,3 +1,9 @@
+// Depth is the shortest resolved static route from a test call. It does
+// not establish execution and cannot substitute for measured outcomes.
+export function indirectOneSided(candidate,row){
+ return candidate.depth>=2&&Boolean(row?.hits.length)&&Boolean(row.yes.length)!==Boolean(row.no.length)
+}
+
 // This module only ranks measured evidence. It never issues a change:
 // the native selector still requires a live handle and bound JVM profile.
 export function evidenceFor(candidates,profiles,program,request){

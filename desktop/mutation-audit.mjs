@@ -1,6 +1,6 @@
 // Only compare against a verified, passing execution of the exact same
 // program. Mutant output never enters the business repair path or the AI.
-import {evidenceFor,pathHints} from './path-policy.mjs'
+import {evidenceFor,indirectOneSided,pathHints} from './path-policy.mjs'
 
 const fingerprint=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const cancelled=()=>Object.assign(Error(),{isolation:'timeout'})
@@ -92,7 +92,7 @@ export async function challengeProgram({service,project,receipt,primary,request,
   })
   const pending=items.flatMap((row,i)=>row.initial==='survived'?[i]:[])
   const missing=primary.planned-new Set(primary.cases.filter(c=>!c.supplement).map(c=>c.planIndex)).size
-  if(!selected.length)reason=coverage?.irrelevant?'已排除与本轮数值约定无关的精度变化。':
+  if(!selected.length)reason=coverage?.irrelevant?'已排除与本轮业务约定无关的变化。':
     coverage?.mapped?'可核实的位置均未在本轮执行。':'没有选到可核实的单点变化。'
   if(extend&&(missing>0||pending.length)){
    if(budget()<8000)throw cancelled()
@@ -101,30 +101,37 @@ export async function challengeProgram({service,project,receipt,primary,request,
    const local=byId&&!missing&&service.local?await service.local({
     project,state:receipt,request,plan,previous:primary,survivors,signal:child}):null
    check()
-   method=local?'local':'model'
-   progress('strengthening',local?'正在用原业务约定在本机补齐临界值。':'正在补强未检出的边界和未形成断言的场景。')
-   tried=true
-   // No changed expression, output, source path or mutant value is sent.
-   extra=await extend({survivors:hints,local,signal:child,timeoutMs:Math.min(65000,budget()-3000)})
-   check()
-   if(!extra){
-    reason='未取得可执行的新断言，保留原来的测试结果。'
-   }else if(!extra.rows.every(r=>r.status==='pass')){
-    reason='补强用例在真实代码上未通过，不用于判定变异。'
-   }else if(pending.length){
-    progress('rechecking','补强断言已在真实代码上通过，正在重新验证相同的变化。')
-    const second=await pool(pending,i=>compare(selected[i],extra.program,first[i]))
-    for(const [k,i] of pending.entries()){
-     items[i].after=second[k].status
-     items[i].extraHits=second[k].hits||[]
+   // Keep the failed detection visible. A one-sided indirect condition
+   // alone is too weak to justify a new business expectation.
+   if(!missing&&!local&&byId&&survivors.every(c=>indirectOneSided(c,byId.get(c.id)))){
+    reason='原计划均已生成断言。未检出的变化仅涉及间接调用中只观察到一侧的条件，已保留记录，未请求模型补强。'
+   }else{
+    method=local?'local':'model'
+    progress('strengthening',local?'正在用原业务约定在本机补齐临界值。':'正在补强未检出的边界和未形成断言的场景。')
+    tried=true
+    // No changed expression, output, source path or mutant value is sent.
+    extra=await extend({survivors:hints,local,signal:child,timeoutMs:Math.min(65000,budget()-3000)})
+    check()
+    if(!extra){
+     reason='未取得可执行的新断言，保留原来的测试结果。'
+    }else if(!extra.rows.every(r=>r.status==='pass')){
+     reason='补强用例在真实代码上未通过，不用于判定变异。'
+    }else if(pending.length){
+     progress('rechecking','补强断言已在真实代码上通过，正在重新验证相同的变化。')
+     const second=await pool(pending,i=>compare(selected[i],extra.program,first[i]))
+     for(const [k,i] of pending.entries()){
+      items[i].after=second[k].status
+      items[i].extraHits=second[k].hits||[]
+     }
+     if(second.some(x=>x.status==='unknown'))reason='有变化未能核实补强效果，已列为未能判定。'
     }
-    if(second.some(x=>x.status==='unknown'))reason='有变化未能核实补强效果，已列为未能判定。'
    }
   }
   phase='done'
  }catch(error){
   phase='incomplete'
-  reason=coverage?.verified===false?'无法核对覆盖记录或测试输出，已跳过变异和补强。':child.aborted||error.isolation==='timeout'?'达到本轮验证时限，未完成的变化不计为检出。':'未能完成变异核对，保留已取得的真实测试结果。'
+  reason=coverage?.verified===false?'无法核对覆盖记录或测试输出，已跳过变异和补强。':child.aborted||error.isolation==='timeout'?'达到本轮验证时限，未完成的变化不计为检出。':
+   tried&&!extra?'补强未能取得可执行且通过核对的新断言，已保留原测试和首次变异结果。':'未能完成变异核对，保留已取得的真实测试结果。'
  }finally{
   clearTimeout(timeout)
   try{service.release(mutations)}catch{}

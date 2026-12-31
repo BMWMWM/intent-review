@@ -344,3 +344,30 @@ test('本机补强优先，变异上失败不反馈真实修复，不消耗模�
  assert.equal(v.passed,2)
  assert.equal(f.last().repairRequested,false)
 })
+test('只剩深层单向变化时仍保留漏检，不花费模型额度，缺计划和双向变化照常补强',async t=>{
+ for(const mode of ['skip','missing','both','local','failed']){
+  const item={...baseCase,scenario:'订单金额为五十一元。'}
+  const s=service({apply:()=>{
+   if(mode==='failed')throw Error('unusable')
+   return mode==='missing'?{...stronger,cases:[{...stronger.cases[0],...item,planIndex:1,supplement:false}]}:stronger
+  }})
+  s.issued[0].depth=mode==='failed'?1:2
+  s.mutation.choose=items=>items
+  if(mode==='local')s.mutation.local=async()=>stronger
+  const coverage=[{id:'held-0',hits:[1],yes:mode==='both'?[1]:[],no:[1]}]
+  const f=await fixture(t,{...s,plan:mode==='missing'?[baseCase,item]:[baseCase],
+   results:[pass,{...ok(pass),coverage},altered(pass),pass,altered(failure)]})
+  await f.start();await f.add();assert.equal(await f.submit(),null)
+  const v=f.last().isolated,m=v.mutation
+  assert.equal(v.modelAttempts,['skip','local'].includes(mode)?0:1,mode)
+  assert.equal(v.modelAttempts,s.calls.length)
+  assert.deepEqual(s.released,s.issued)
+  if(mode==='skip'||mode==='failed'){
+   assert.equal(m.survived,1)
+   assert.equal(m.tried,mode==='failed')
+   assert.match(m.reason,mode==='skip'?/未请求模型补强/:/补强未能取得/)
+   assert.equal(m.improved,0)
+  }else assert.equal(m.improved,1,mode)
+  if(mode==='missing')assert.equal(v.covered,2)
+ }
+})

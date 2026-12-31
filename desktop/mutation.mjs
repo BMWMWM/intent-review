@@ -2,6 +2,7 @@
 // identifies one literal token change in an already tracked production file.
 import {randomUUID} from 'node:crypto'
 import {digest,projectRoot,scan,trackedBytes} from '../tracker/project.mjs'
+import {indirectOneSided} from './path-policy.mjs'
 
 const invalid=()=>{throw Error('变异位置与当前工程不一致。')}
 const active=new Map()
@@ -151,7 +152,7 @@ function sites({item,owner,depth},extended){
     /^(?:year\b|(?:\w+\.)?getYear\(\))/i.test(right)?left.match(/(?:^|[\s(])([1-9]\d{3})$/)?.[1]:null
    if(n)year=Number(n)
   }
-  rows.push({file:owner.file,method:name,at,from,to,kind,priority:priority-depth*3,...(year?{year}:{})})
+  rows.push({file:owner.file,method:name,at,from,to,kind,depth,priority:priority-depth*3,...(year?{year}:{})})
  }
  // Only inspect simple statements. For loops may contain useful logic
  // afterwards, but mutating their header/body risks nontermination.
@@ -248,7 +249,7 @@ function sites({item,owner,depth},extended){
 async function collect(project,state,source,guard,capacity,extended){
  const probe=mask(source)
  if(!probe)return []
- const cache=new Map(),loaded=new Map(),rows=new Map(),seen=new Set()
+ const cache=new Map(),loaded=new Map(),rows=new Map(),seen=new Map()
  let budget=3*1024*1024
  async function load(owner){
   if(cache.has(owner))return cache.get(owner)
@@ -278,13 +279,17 @@ async function collect(project,state,source,guard,capacity,extended){
   return chain
  }
  async function trace(chain,method,args,depth=0,caller=null,first=0){
-  if(!chain.length||depth>6||!safe(method)||seen.size>=90)return
+  if(!chain.length||depth>6||!safe(method))return
   const selection=select(chain,method,args,caller,first)
   if(!selection)return
   const {owner,item,level}=selection
   const key=[chain[0].owner,owner.owner,item.start].join(':')
-  if(seen.has(key))return selection
-  seen.add(key)
+  // A delegate may later be called directly by a different assertion.
+  // Revisit only when a shorter route improves its rank, never on cycles.
+  if(seen.has(key)){
+   if(!extended||seen.get(key)<=depth)return selection
+  }else if(seen.size>=90)return
+  seen.set(key,depth)
   for(const row of sites({...selection,depth},extended)){
    const spot=row.file+':'+row.at
    if(!rows.has(spot)||rows.get(spot).priority<row.priority)rows.set(spot,row)
@@ -368,10 +373,10 @@ async function issue({project,state,source,signal,limit,dependenciesHash},capaci
   prune()
   if(active.size+Math.min(limit,rows.length)>96)return []
   const batch=tracing?{program:digest(source),recorded:false,chosen:null}:null
-  return rows.slice(0,limit).map(({file,method,line,kind,at,from,to,priority,year})=>{
+  return rows.slice(0,limit).map(({file,method,line,kind,at,from,to,priority,year,depth})=>{
    const id=randomUUID()
    const [label,hint]=descriptions[kind]
-   const candidate=Object.freeze({id,label,file:file.split('/').at(-1),method,line,hint,...(tracing?{kind,priority,...(year?{year}:{})}:{})})
+   const candidate=Object.freeze({id,label,file:file.split('/').at(-1),method,line,hint,...(tracing?{kind,priority,depth,...(year?{year}:{})}:{})})
    active.set(id,{file,at,from,to,hash:initial.files[file],dependenciesHash,snapshot:initial.snapshot,
     worktree:initial.worktree,until:Date.now()+ttl,batch,candidate})
    return candidate
@@ -492,11 +497,12 @@ export function chooseCovered(candidates,profiles,limit=3){
  const chosen=[],kinds=new Set(),methods=new Set(),covered=new Set()
  function score(c){
   const {hits,yes,no}=rows.get(c.id)
-  return c.priority+(yes.length&&no.length?12:0)+hits.filter(n=>!covered.has(n)).length*2-
+  return c.priority+(c.depth===0?8:0)+(yes.length&&no.length?12:0)+hits.filter(n=>!covered.has(n)).length*2-
    (kinds.has(c.kind)?36:0)-(methods.has(c.file+':'+c.method)?4:0)
  }
+ const fallback=c=>Number(indirectOneSided(c,rows.get(c.id)))
  while(chosen.length<limit&&pool.length){
-  pool.sort((a,b)=>score(b)-score(a))
+  pool.sort((a,b)=>fallback(a)-fallback(b)||score(b)-score(a))
   const pick=pool.shift()
   chosen.push(pick)
   kinds.add(pick.kind)
