@@ -500,8 +500,11 @@ export function chooseCovered(candidates,profiles,limit=3){
   return c.priority+(c.depth===0?8:0)+(yes.length&&no.length?12:0)+hits.filter(n=>!covered.has(n)).length*2-
    (kinds.has(c.kind)?36:0)-(methods.has(c.file+':'+c.method)?4:0)
  }
- const fallback=c=>Number(indirectOneSided(c,rows.get(c.id)))
  while(chosen.length<limit&&pool.length){
+  // If every remaining site is delegated, the delegate may itself
+  // implement the business rule. Keep its regular risk score.
+  const direct=pool.some(c=>c.depth===0)
+  const fallback=c=>Number(direct&&indirectOneSided(c,rows.get(c.id)))
   pool.sort((a,b)=>fallback(a)-fallback(b)||score(b)-score(a))
   const pick=pool.shift()
   chosen.push(pick)

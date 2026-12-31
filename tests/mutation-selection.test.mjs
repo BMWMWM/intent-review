@@ -129,6 +129,21 @@ const delegates={'retail/Stock.java':`package retail; public class Stock {
  public static boolean distant(int n){return n>=0 && n<10;}
 }`}
 const pair='retail.Stock.exact(12) | retail.Stock.check(12)'
+test('只剩受委托的实现时，金额精度比较不应被较浅的空白处理挤掉',async t=>{
+ const source=`package retail; public class Stock {
+  public static boolean price(String s,int n){return parse(s,n);}
+  public static boolean parse(String s,int n){String text=s.trim();return scale(n);}
+  public static boolean scale(int n){return n==2;}
+ }`
+ const f=await fixture(t,{'retail/Stock.java':source},'retail.Stock.price("100",2)')
+ const scale=f.candidates.find(c=>c.kind==='equal')
+ const space=f.candidates.find(c=>c.kind==='whitespace')
+ assert.equal(scale.depth,2)
+ assert.equal(space.depth,1)
+ f.bind()
+ const profile=f.record([hit(space),hit(scale,[1],[],[1])])
+ assert.deepEqual(chooseCovered([space,scale],profile,1),[scale])
+})
 async function measuredDispatch(t){
  const f=await fixture(t,delegates,pair)
  const direct=f.candidates.find(c=>c.kind==='equal')
