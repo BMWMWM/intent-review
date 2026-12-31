@@ -6,9 +6,11 @@ import {validOrigin} from '../tracker/bridge.mjs'
 import {demand} from './demand.mjs'
 import {createReview,suiteOf,autoGuidance} from './collaboration.mjs'
 
-export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,persistComparison=false,reviewer=null}){
+export function automaticProject({checked,store,source,allowRepair,valid,refresh,run,emit,onReview,checkConnection,abort,delay,independent=false,memory=false,persistComparison=false,reviewer=null,planning=false,planner=null}){
  let current=null,ready=false,closed=false,reloading=null,serial=0,latest=null,last=null
  const history=[],rules=[]
+ planning=planning===true&&independent===true&&source==='codex'&&typeof planner==='function'
+ let probe=null
  persistComparison=persistComparison===true&&source==='codex'&&(independent||memory)
  let memoryNotice='',compare=persistComparison,editing=false
  function populate(library){
@@ -42,6 +44,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   entry.cancel?.()
  }
  function clearTurns(){
+  probe=null
   for(const [key,item] of origins){
    if(!item.probe)limit(ignored,key)
    forget(key)
@@ -52,7 +55,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
  const alive=()=>!closed&&valid()
  const tell=(phase,detail,extra={})=>{
   if(!alive())return
-  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
+  const data={phase,detail,source,allowRepair,independent,memory,compare,persistComparison,planning,ruleCount:rules.length,memoryCount:history.length,memoryNotice,tree:checked.worktree,entry:checked.entry,
    kind:checked.kind,report:checked.reportPath,runtimeLabel:checked.runtimeLabel,...extra}
   last=data;emit(data)
  }
@@ -91,16 +94,18 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
    if(!alive()||id!==serial)return
   }
   latest=receipt
-  const consult=independent?async input=>{
+  const invoke=async (input,model)=>{
    if(!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
    const executable=await store.reviewer(checked).catch(()=>null)
    if(!executable||!alive()||id!==serial||input.signal.aborted||!await checkConnection())throw reviewFailure('permission')
    const current=await refresh()
    if(!current?.complete||current.snapshot!==input.snapshot||!alive()||id!==serial||input.signal.aborted)throw reviewFailure('permission')
-   return reviewer({...input,executable})
-  }:null
+   return model({...input,executable})
+  }
+  const consult=independent?input=>invoke(input,reviewer):null
+  const planBefore=planning?input=>invoke(input,planner):null
   let round
-  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,rules:store.rules?rules:history,memories:history,rememberRules:memory,
+  round=await createReview({baseline:receipt,root:checked.root,automatic:true,source,allowRepair,delay,consult,planBefore,rules:store.rules?rules:history,memories:history,rememberRules:memory,
    valid:()=>alive()&&id===serial,refresh,started:session=>sessions.has(session),
    run:async (snapshot,roundId)=>{
     if(!alive()||id!==serial||!await checkConnection())throw Error('项目接入已变化，停止协作。')
@@ -200,8 +205,40 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   })()
   return item.ready
  }
+ // The adapter obtains a one-use capability for a single project before
+ // sending any task. A completed plan is inert until the exact turn is bound.
+ async function transfer(event){
+  const allowed=()=>alive()&&planning&&persistComparison&&compare&&!editing
+  if(!allowed()||typeof event.requestId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(event.requestId))return false
+  if(reloading&&event.probe){
+   let timer
+   try{await Promise.race([reloading,new Promise(resolve=>{timer=setTimeout(resolve,4500)})])}
+   finally{clearTimeout(timer)}
+  }
+  const active=current
+  if(!allowed()||!ready||!active||!await checkConnection()||!allowed()||active!==current)return false
+  if(event.type==='bind'){
+   const key=JSON.stringify([event.sessionId,event.taskId])
+   if(pending.has(key)||ignored.has(key)||origins.has(key))return false
+   return active.bind(event)
+  }
+  if(!active.dormant()||turns.size||pending.size||origins.size||typeof event.probe!=='boolean')return false
+  if(event.probe){
+   if(event.text||probe?.expires>Date.now())return false
+   probe={active,id:event.requestId,expires:Date.now()+5000}
+   return true
+  }
+  if(!probe||probe.active!==active||probe.id!==event.requestId||probe.expires<=Date.now())return false
+  probe=null
+  if(!validOrigin(event.text))return false
+  const input=demand(event.text,'sender')
+  if(!input||input.text!==event.text.trim())return false
+  return await active.prepare(input,event.requestId)&&active===current&&allowed()
+ }
  async function feedback(event){
-  if(!alive()||event.source!==source||event.worktree!==checked.worktree||!event.sessionId)return null
+  if(!alive()||event.source!==source||event.worktree!==checked.worktree)return null
+  if(event.type==='prepare'||event.type==='bind')return transfer(event)
+  if(!event.sessionId)return null
   const turn=event.taskId?JSON.stringify([event.sessionId,event.taskId]):event.sessionId
   if(editing)return null
   if(event.type==='compare'&&event.probe&&reloading&&persistComparison&&compare){
@@ -268,6 +305,7 @@ export function automaticProject({checked,store,source,allowRepair,valid,refresh
   setComparison(enabled){
    if(typeof enabled!=='boolean'||!alive()||source!=='codex'||controller.busy()||!ready||!last||
       !(independent||memory))return false
+   probe=null
    compare=enabled
    for(const [key,item] of origins)if(item.hashOnly){limit(ignored,key);forget(key)}
    tell(last.phase,last.detail,{total:last.total,skipped:last.skipped,snapshot:last.snapshot})

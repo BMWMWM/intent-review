@@ -239,6 +239,7 @@ function binding({source,revision,command}={}) {
 function validateFeatures(record) {
   if(record.independent!==undefined&&typeof record.independent!=='boolean'||
      record.memory!==undefined&&typeof record.memory!=='boolean'||
+     record.planning!==undefined&&(typeof record.planning!=='boolean'||record.planning&&!record.independent)||
      record.persistComparison!==undefined&&typeof record.persistComparison!=='boolean'||
      record.persistComparison&&(record.source!=='codex'||!(record.independent||record.memory)))invalid()
   if(record.independent){
@@ -260,8 +261,8 @@ function validateFeatures(record) {
 }
 
 function metadata({worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,
-  independent=false,memory=false,persistComparison=false,reviewerPath=''}) {
-  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,persistComparison,reviewerPath}
+  independent=false,memory=false,planning=false,persistComparison=false,reviewerPath=''}) {
+  return {worktree,kind,source,allowRepair,entry,reportPath,runtimeLabel,saved,independent,memory,planning,persistComparison,reviewerPath}
 }
 
 // Summaries are data, not trusted instructions. Never persist the original
@@ -371,9 +372,9 @@ export function trustStore(userData) {
     return record?metadata(record):null
   }
   async function save(checked,options) {
-    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,persistComparison=false,reviewerPath=''}=options
-    if(![allowRepair,independent,memory,persistComparison].every(v=>typeof v==='boolean')||
-       persistComparison&&(source!=='codex'||!(independent||memory))||
+    const key=binding(options),{source,allowRepair=false,independent=false,memory=false,planning=false,persistComparison=false,reviewerPath=''}=options
+    if(![allowRepair,independent,memory,planning,persistComparison].every(v=>typeof v==='boolean')||
+       planning&&!independent||persistComparison&&(source!=='codex'||!(independent||memory))||
        independent&&source!=='codex'||!independent&&reviewerPath!=='')changed()
     const tree=checked?.worktree
     const version=versions.get(tree),prior=disk.get(tree)
@@ -384,6 +385,7 @@ export function trustStore(userData) {
     const {worktree,kind,entry,reportPath,runtimePath,runtimeLabel}=checked
     const record={schema:1,id:randomUUID(),worktree,kind,entry,reportPath,runtimePath,runtimeLabel,java,
       source,allowRepair,binding:key,signature,tests,saved:Date.now(),baseline:null,
+      ...(planning?{planning:true}:{}),
       ...(persistComparison?{persistComparison:true}:{}),
       ...(independent?{independent,reviewerPath,reviewerSignature}:{}),
       ...(memory?{memory,entries:latest?.entries||[],memoryId:randomUUID()}:{})}

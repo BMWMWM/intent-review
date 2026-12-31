@@ -121,6 +121,24 @@ function uniquePassed(rows){
  }
  return known
 }
+// Before development there is no diff. Rank signed business rules by
+// phrases in the user's task, without consulting implementation or tests.
+export function planningHistory(request,rules,rows){
+ const passed=uniquePassed(rows)
+ const text=request.text.normalize('NFKC').toLowerCase()
+ const grams=s=>new Set(Array.from(s.matchAll(/[a-z]+|\d+|(?=(\p{Script=Han}{2}))/giu),m=>m[1]||m[0]))
+ const tokens=grams(text)
+ const filtered=[]
+ for(const rule of rules){
+  if(!rule||rule.enabled===false||rule.evidenced===false||typeof rule.summary!=='string'||!Array.isArray(rule.tests)||
+   rule.summary.length>200||!validOrigin(rule.summary)||unsafe(rule.summary))continue
+  const tests=[...new Set(rule.tests.slice(0,20).map(methodName))].filter(n=>passed.get(n))
+  if(!tests.length)continue
+  const rank=overlap(tokens,grams(rule.summary.normalize('NFKC').toLowerCase()))
+  filtered.push({summary:rule.summary,tests,rank})
+ }
+ return filtered.sort((a,b)=>b.rank-a.rank).slice(0,20).map(({summary,tests})=>({summary,tests}))
+}
 // Retain a complete, straight-line prefix of a long Java case when it
 // already exercises the entry point. Never cut a statement or branch in half.
 function oldPrefix(body,current){

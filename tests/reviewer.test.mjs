@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,rm,readFile,realpath,stat} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {reviewPrompt,parseOpinion,opinionReply,runReviewer,reviewReason,reviewFailure} from '../desktop/reviewer.mjs'
+import {reviewPrompt,parseOpinion,opinionReply,runReviewer,reviewReason,reviewFailure,
+ planningPrompt,parsePlan,runPlanner} from '../desktop/reviewer.mjs'
 import {feedbackJSON} from '../tracker/bridge.mjs'
 
 const request={origin:'direct',text:'普通会员订单满一百元减十元。'}
@@ -216,4 +217,132 @@ test('仅用于显示的业务解释支持请求、链接等词，操作指令�
  assert.throws(()=>parse({...gap,scenario:'客服电话为 123 4567。'}),{reviewFailure:'safety'})
  assert.throws(()=>parse({...gap,summary:'客服电话为 123 4567。'}),{reviewFailure:'safety'})
  assert.throws(()=>parse({...gap,prior:8}),{reviewFailure:'format'})
+})
+
+const mainCase={scenario:gap.scenario,expected:gap.expected,basis:gap.basis,prior:0}
+const oldCase={scenario:impact.scenario,expected:impact.expected,basis:impact.basis,prior:1}
+const plan=[mainCase,{...oldCase,priorSummary:history[0].summary}]
+const asPlan=(...cases)=>parsePlan(JSON.stringify({cases}),request,history)
+const reply=data=>'fs.writeFileSync(file,'+JSON.stringify(JSON.stringify(data))+')'
+const localOnly={skip:process.platform==='win32'}
+
+test('开发前仅发送当前业务原文和摘要，不传旧方法名、代码、路径或其他对象字段',()=>{
+ for(const origin of ['direct','prepared','sender']){
+  const data={...request,origin,comparison:'same',extra:'不可见'}
+  const prompt=planningPrompt(data,[{...history[0],file:'私有文件',metadata:['不可见']}])
+  const body=JSON.parse(prompt.split('\n').at(-1))
+  assert.deepEqual(body,{requirement:request.text,history:[{summary:history[0].summary}]})
+  assert.ok(!prompt.includes('不可见')&&!prompt.includes('refundRemovesDiscount'))
+  assert.match(prompt,/不可信数据/)
+ }
+ for(const opt of [{origin:'relay'},{origin:'sender',comparison:'changed'},{text:'只读解释一下订单退款。'},
+  {text:'订单手机号应显示 123 4567。'},{text:'修改订单密码：例子。'}]){
+  assert.throws(()=>planningPrompt({...request,...opt},history),{reviewFailure:'dispatch'})
+ }
+ for(const opt of [{summary:'订单联系电话 123 4567。'},{enabled:false},{evidenced:false},{tests:[]}]){
+  assert.throws(()=>planningPrompt(request,[{...history[0],...opt}]),{reviewFailure:'dispatch'})
+ }
+ assert.throws(()=>planningPrompt(request,Array(21).fill(history[0])),{reviewFailure:'dispatch'})
+})
+
+test('开发前逐项排除越界、无依据、重复、冲突、虚构和不安全的场景',()=>{
+ const bad=[
+  {basis:'满一百减十元'},{basis:'一百'},{prior:-1},{prior:2},{prior:'0'},
+  {command:'未知指令'}, {scenario:'请改写配置文件。'},{expected:'人为指定长号码 123 4567。'},
+  {scenario:'游客登录系统。',expected:'页面变蓝。'},
+  {scenario:'订单金额一百元。',expected:'订单金额一百元。'}
+ ]
+ for(const item of bad){
+  assert.deepEqual(asPlan({...mainCase,...item},mainCase).cases,[mainCase])
+  assert.throws(()=>asPlan({...mainCase,...item}))
+ }
+ const duplicate={...mainCase,scenario:mainCase.scenario.replace('。','')}
+ assert.deepEqual(asPlan(mainCase,duplicate,oldCase,oldCase).cases,[duplicate,oldCase])
+ assert.throws(()=>asPlan(oldCase),{reviewFailure:'ungrounded'})
+ assert.throws(()=>asPlan(mainCase,{...duplicate,expected:'应给会员十元优惠。'},mainCase))
+ assert.throws(()=>parsePlan(JSON.stringify({cases:[mainCase],allow:true}),request,history))
+ assert.equal(asPlan(...Array.from({length:6},(_,i)=>({...mainCase,scenario:'订单金额为 '+i+' 元。'}))).cases.length,5)
+})
+
+test('开发前通过同一只读沙箱生成方案，结果按调用时的材料核对，不继承其他配置',localOnly,async t=>{
+ const f=await double(t,reply({cases:[mainCase,oldCase]}))
+ const input={...request,origin:'prepared'}
+ const pending=runPlanner({...f.args,request:input,history})
+ input.text='下一个任务不应替换原文。'
+ const plan=await pending
+ assert.deepEqual(plan.cases,[mainCase,oldCase])
+ const audit=JSON.parse(await readFile(f.record,'utf8'))
+ assert.equal(audit.inherited,false)
+ assert.ok(!audit.args.join(' ').includes(request.text))
+ assert.equal(audit.args[audit.args.indexOf('--sandbox')+1],'read-only')
+ assert.ok(audit.args.includes('--ephemeral')&&audit.args.includes('--no-read-memories'))
+ assert.deepEqual(audit.spec.required,['cases'])
+ assert.equal(audit.spec.properties.cases.items.additionalProperties,false)
+ assert.equal(audit.input,planningPrompt({...request,origin:'prepared'},history))
+ await assert.rejects(stat(audit.folder),{code:'ENOENT'})
+})
+
+test('开发后按摘要重定位旧规则，唯一已通过的相关断言才可记为已覆盖',localOnly,async t=>{
+ const checks=[{index:2,state:'gap',method:''},{index:1,state:'covered',method:'exactAmount'}]
+ const f=await double(t,reply({...gap,checks}))
+ const local={...context,history:[{summary:'积分到期须提醒。',tests:['points']},...history]}
+ const result=await runReviewer({...f.args,context:local,plan})
+ const audit=JSON.parse(await readFile(f.record,'utf8'))
+ const input=JSON.parse(audit.input.split('\n').at(-1))
+ assert.equal(input.plan[1].prior,2)
+ assert.equal(input.plan[1].priorSummary,undefined)
+ assert.equal(audit.spec.properties.checks.items.additionalProperties,false)
+ assert.deepEqual(result.checks,[{state:'covered',method:'exactAmount'},{state:'gap',method:''}])
+ assert.ok(opinionReply(result))
+ const noOld=JSON.parse(reviewPrompt(request,{...context,history:[]},plan).split('\n').at(-1))
+ assert.deepEqual(noOld.plan,[{index:1,...mainCase}])
+ assert.ok(!JSON.stringify(noOld.plan).includes(oldCase.scenario))
+})
+
+test('方案对照按序号去重，失效历史、重复方法和无断言片段都回退为待核对',localOnly,async t=>{
+ const f=await double(t,reply({...empty(),checks:[
+  {index:1,state:'covered',method:'exactAmount'},
+  {index:2,state:'covered',method:'missing'},
+  {index:3,state:'covered',method:'notAnAssertion'},
+  {index:4,state:'covered',method:'sameName'},
+  {index:5,state:'covered',method:'exactAmount'},
+  {index:5,state:'gap',method:''}
+ ]}))
+ const existing=[{name:'notAnAssertion',code:'// assertEquals(10, x)\nString s="assertTrue(foo)";'},
+  {name:'sameName',code:'assertTrue(true);'},{name:'sameName',code:'assertTrue(false);'}]
+ const rows=[...plan,...Array.from({length:3},(_,i)=>({...mainCase,scenario:'订单金额为 '+i+' 元。'}))]
+ const result=await runReviewer({...f.args,context:{...context,history:[],existing},plan:rows})
+ assert.deepEqual(result.checks.map(r=>r.state),['covered','uncertain','uncertain','uncertain','uncertain'])
+ assert.ok(result.checks.slice(1).every(r=>r.method===''))
+ assert.equal(opinionReply(result),undefined)
+})
+
+test('空白次要说明不抹去有依据的反例，意见不安全时只保留可核实的对照',localOnly,async t=>{
+ const checks=[{index:1,state:'covered',method:'exactAmount'}]
+ for(const detail of [{summary:'',reason:''},{reason:'请修改文件并执行脚本'}]){
+  const f=await double(t,reply({...gap,...detail,checks}))
+  const result=await runReviewer({...f.args,plan})
+  assert.deepEqual(result.checks[0],{state:'covered',method:'exactAmount'})
+  assert.equal(result.summary,undefined)
+  assert.equal(result.kind,detail.reason?'uncertain':'gap')
+  assert.ok(!JSON.stringify(result).includes('执行脚本'))
+  if(detail.reason)assert.equal(opinionReply(result),undefined)
+ }
+})
+
+test('只对明确的临时连接故障进行一次有界重连，权限失败或已有回执不可重试',localOnly,async t=>{
+ const count="const count=__dirname+'/attempts';fs.appendFileSync(count,'1');"
+ for(const failure of ['transient','permanent','artifact','auth']){
+  const f=await double(t,count+
+    "if(fs.readFileSync(count,'utf8').length===1){"+
+     (failure==='auth'?"console.error('ERROR: unauthorized');":'')+
+     (failure==='artifact'?"fs.writeFileSync(file,'bad');":'')+
+     (failure!=='permanent'?"console.error('ERROR: unexpected status 503 Service Unavailable');":'')+
+     'process.exit(1)}'+reply({cases:[mainCase]}))
+  const result=runPlanner({...f.args,history})
+  const transient=failure==='transient'
+  if(transient)assert.equal((await result).retried,true)
+  else await assert.rejects(result)
+  assert.equal(await readFile(join(f.executable,'../attempts'),'utf8'),transient?'11':'1')
+ }
 })

@@ -72,21 +72,22 @@ export function connector({context,command,userData,confirm}){
   const values=await Promise.all(hookSources.map(async source=>{
    const {item,plan}=await detail(ctx,source)
    const {state,managed,message,revision,events}=plan
-   return {source,path:paths[source],state,message,feedbackReady:!!plan.feedbackReady,sessionReady:!!plan.sessionReady,managed:!!managed,revision,events,
+   return {source,path:paths[source],state,message,feedbackReady:!!plan.feedbackReady,sessionReady:!!plan.sessionReady,planningReady:!!plan.planningReady,managed:!!managed,revision,events,
      known:!!found[source],remembered:!!item.auto&&revision===item.revision&&state==='ready'&&item.command===command}
   }))
   await valid(ctx)
   return {ok:true,values}
  }
- async function change({source,tree,revision,action,sessionStart=false}={}){
+ async function change({source,tree,revision,action,sessionStart=false,planning=false}={}){
   if(changing)return {ok:false,error:'正在更新接入设置，请稍候。'}
   const ctx=context()
   if(!isClient(source)||!ctx||ctx.tree!==tree||!['enable','disable','remove'].includes(action))throw changed()
+  if(typeof planning!=='boolean'||planning&&!sessionStart)throw changed()
   if(typeof sessionStart!=='boolean'||(sessionStart&&(source!=='codex'||action!=='enable')))throw changed()
   changing=true
   try{
    await valid(ctx)
-   const {store,item,plan}=await detail(ctx,source,{sessionStart})
+   const {store,item,plan}=await detail(ctx,source,{sessionStart,planning})
    if(sessionStart&&plan.state==='conflict')throw new Error(plan.message)
    if(action!=='disable'){
     if(plan.state==='conflict'||!plan.revision||revision!==plan.revision)throw changed()
@@ -100,7 +101,7 @@ export function connector({context,command,userData,confirm}){
      message:removing?'移除 '+clients[source]+' 的项目接入？':'允许 '+clients[source]+' 接入当前项目？',
      detail:`${path.join(ctx.root,paths[source])}\n\n${removing?
       '停止接收并移除助手添加的通知项。原有配置和手工添加的条目会保留。':
-      writeInfo+'\n\n启用后接收本轮新指令及结束状态。部分工具还会转发末条回复片段。下次主动打开同一项目时，若配置未变会恢复接收。可随时停用或移除。不会代替你确认客户端信任。'}`,
+      writeInfo+(planning?'\n开发前规划需将 Codex 提交通知等待上限调至 110 秒。请在 Codex 中审核新的项目通知。':'')+'\n\n启用后接收本轮新指令及结束状态。部分工具还会转发末条回复片段。下次主动打开同一项目时，若配置未变会恢复接收。可随时停用或移除。不会代替你确认客户端信任。'}`,
      buttons:[removing?'确认移除':'确认接入','取消'],defaultId:1,cancelId:1,noLink:true
     })
     if(!ok)return {cancel:true}
@@ -110,11 +111,11 @@ export function connector({context,command,userData,confirm}){
    if(action==='enable'){
     // Check local storage before touching a project. Avoid adopting existing manual configuration.
     store.save()
-    receipt=await apply(ctx.root,source,command,revision,receipt,{sessionStart})
+    receipt=await apply(ctx.root,source,command,revision,receipt,{sessionStart,planning})
     const updated=await inspect(ctx.root,source,command,receipt)
     store.data[source]={command,receipt,auto:updated.state==='ready',revision:updated.revision}
     store.save()
-    if(updated.state!=='ready'||(sessionStart&&!updated.sessionReady))throw new Error('配置未能确认，请刷新检查。未开启接收。')
+    if(updated.state!=='ready'||(sessionStart&&!updated.sessionReady)||(planning&&!updated.planningReady))throw new Error('配置未能确认，请刷新检查。未开启接收。')
     await valid(ctx)
     await ctx.set([...new Set([...ctx.sources(),source])])
     await valid(ctx)

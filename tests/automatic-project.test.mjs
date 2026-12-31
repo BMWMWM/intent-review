@@ -10,6 +10,9 @@ import {submitReceipt} from '../desktop/demand.mjs'
 import {automaticProject} from '../desktop/automatic.mjs'
 import {autoGuidance,createReview} from '../desktop/collaboration.mjs'
 import {feedbackJSON} from '../tracker/bridge.mjs'
+import {openTracker} from '../tracker/index.mjs'
+import {send} from '../tracker/bridge.mjs'
+import {planningHistory} from '../desktop/review-context.mjs'
 import {projectRoot,scan} from '../tracker/project.mjs'
 
 const task='请补充配送费临界值测试，核对确有问题后修复。'
@@ -36,7 +39,7 @@ async function until(check){
     await delay(10)
   }
 }
-async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true,steps=[],direct=false,opinion=null,memory=false}={}){
+async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true,steps=[],direct=false,opinion=null,memory=false,planner=null,persistComparison=false}={}){
   const root=await mkdtemp(join(tmpdir(),'intent-auto-project-'))
   t.after(()=>rm(root,{recursive:true,force:true}))
   const target=join(root,'shipping.py')
@@ -59,7 +62,7 @@ async function fixture(t,{cached=true,allowRepair=true,prior={},storeResult=true
     return typeof response==='function'?response(state):receipt(state,response)
   }
   const history=[]
-  const options={checked,root,independent:!!opinion,reviewer:opinion,memory,source:'codex',allowRepair,refresh,run,delay:40,
+  const options={checked,root,independent:!!opinion,reviewer:opinion,planner,planning:!!planner,persistComparison,memory,source:'codex',allowRepair,refresh,run,delay:40,
     checkConnection:async()=>connected,valid:()=>valid,
     store:{reviewer:async()=>'/mock/codex',memories:async()=>history.slice(),
       clearMemories:async()=>{history.length=0;return true},
@@ -796,4 +799,165 @@ test('审查未完成时保留选片统计，回退规则不写入长号码样�
  assert.equal(opinion.selectedRules,0)
  assert.doesNotMatch(opinion.reason,/不应回显/)
  assert.doesNotMatch(JSON.stringify(f.history),/123 4567/)
+})
+
+const order='满五十元的订单应当免配送费。'
+const designCase={basis:'应当免配送费',scenario:'订单金额为五十元。',expected:'配送费为零。',prior:0}
+const ticket='a394e7e1-9277-4a60-aada-fc7892e22000'
+const pre=(f,probe,text='',requestId=ticket)=>f.event('prepare',text,{sessionId:'',taskId:'',probe,requestId})
+const attach=(f,requestId=ticket)=>f.event('bind','',{requestId})
+const planned=(f,text=order)=>f.submit('test_first',{text:summary('test_first')+'\n【本轮需求】\n'+text+'\n【需求结束】'})
+const planOptions=()=>({opinion:async()=>({kind:'none',summary:'达到门槛时配送费全免。'}),
+ planner:async()=>({cases:[designCase]}),persistComparison:true,steps:[{names:first,byFile:true}]})
+
+test('直接输入在放行开发之前生成独立方案，对照通过方法且不提前泄露用例',async t=>{
+ const gate=Promise.withResolvers(),started=Promise.withResolvers(),calls=[]
+ const f=await fixture(t,{...planOptions(),memory:true,
+  planner:async({request,history,snapshot,signal})=>{
+   calls.push(request.origin)
+   assert.equal(request.text,order)
+   assert.deepEqual(history,[])
+   assert.equal(signal.aborted,false)
+   assert.ok(snapshot)
+   started.resolve()
+   return gate.promise
+  },opinion:async({plan})=>{
+   calls.push('after')
+   assert.equal(plan[0].scenario,designCase.scenario)
+   return {kind:'none',summary:'订单达五十元时免配送费。',checks:[{state:'covered',method:'test_first'}]}
+  }})
+ await f.mode.begin()
+ const pending=f.prompt(order)
+ await started.promise
+ assert.equal(f.review.at(-1).phase,'planning')
+ assert.equal(f.calls.length,0)
+ gate.resolve({cases:[designCase]})
+ const reply=await pending
+ assert.ok(reply.hookSpecificOutput)
+ assert.ok(!JSON.stringify(reply).includes(designCase.expected))
+ const plan=f.review.at(-1).plan
+ assert.equal(plan.snapshot,f.mode.status().snapshot)
+ assert.ok(plan.finishedAt>=plan.startedAt)
+ assert.equal(f.review.at(-1).phase,'writing')
+ await f.add('test_first');await f.submit();await f.ready()
+ assert.deepEqual(calls,['direct','after'])
+ assert.deepEqual(f.review.at(-1).plan,plan)
+ assert.equal(f.review.at(-1).opinion.checks[0].method,'test_first')
+})
+test('准备先于实际转交，匹配绑定和逐字一致的回复才可执行，每张票据限用一次',async t=>{
+ const f=await fixture(t,planOptions())
+ await f.mode.begin()
+ assert.equal(await pre(f,false,order),false)
+ assert.equal(await pre(f,true),true)
+ assert.equal(await pre(f,false,order),true)
+ assert.equal(f.review.at(-1).phase,'prepared')
+ assert.equal(f.calls.length,0)
+ assert.ok(await f.start())
+ assert.equal(await pre(f,false,order),false)
+ assert.equal(await attach(f,ticket.replace('a','b')),false)
+ assert.equal(await attach(f),true)
+ assert.equal(await attach(f),false)
+ await f.add('test_first')
+ assert.equal(await f.submit('test_first',{sessionId:'wrong'}),null)
+ assert.equal(await f.submit('test_first',{taskId:'wrong'}),null)
+ assert.equal(f.calls.length,0)
+ assert.equal(await planned(f),null)
+ await f.ready()
+ assert.equal(f.calls.length,1)
+ assert.equal(f.review.at(-1).request.prepared,true)
+ assert.equal(f.review.at(-1).request.text,order)
+ assert.equal(f.review.at(-1).request.comparison,'same')
+})
+test('转交原文缺失、转义或多一个条件时均拒绝运行，不沿用不一致的计划',async t=>{
+ for(const text of ['','订单应当免配送费。',order+'仅限会员。']){
+  const f=await fixture(t,planOptions())
+  await f.mode.begin()
+  assert.ok(await pre(f,true))
+  assert.ok(await pre(f,false,order))
+  assert.ok(await attach(f))
+  await f.add('test_first')
+  assert.equal(await planned(f,text),null)
+  assert.equal(f.calls.length,0)
+  assert.equal(f.review.at(-1).phase,'review')
+ }
+})
+test('未授权规划、未授权跨会话、只读、敏感或取消都不会自动获取前置方案',async t=>{
+ let calls=0
+ for(const changes of [{planner:null},{persistComparison:false},{opinion:null}]){
+  const f=await fixture(t,{...planOptions(),...changes})
+  await f.mode.begin()
+  assert.equal(await pre(f,true),false)
+ }
+ const f=await fixture(t,{...planOptions(),planner:async()=>{calls++;return {cases:[designCase]}}})
+ await f.mode.begin()
+ assert.equal(await f.prompt('只解释订单折扣，不改代码。'),null)
+ for(const text of ['只解释订单折扣，不改代码。','修改订单，密码=bad','停止']){
+  assert.ok(await pre(f,true))
+  assert.equal(await pre(f,false,text),false)
+ }
+ assert.equal(calls,0)
+ assert.equal(f.calls.length,0)
+})
+test('规划中关闭、版本变化或故障，不将迟到的计划交给其他会话',async t=>{
+ for(const mode of ['stop','edit','error']){
+  const gate=Promise.withResolvers(),started=Promise.withResolvers()
+  const f=await fixture(t,{...planOptions(),planner:async()=>{started.resolve();return gate.promise}})
+  await f.mode.begin()
+  assert.ok(await pre(f,true))
+  const response=pre(f,false,order)
+  await started.promise
+  if(mode==='stop')f.mode.stop()
+  if(mode==='edit')await f.change('0')
+  if(mode==='error')gate.reject(Error('内部信息'))
+  else gate.resolve({cases:[designCase]})
+  assert.equal(await response,false)
+  assert.notEqual(await attach(f),true)
+  assert.ok(!JSON.stringify(f.review).includes('内部信息'))
+  assert.equal(f.calls.length,0)
+ }
+})
+
+test('原生套接字转交两段原文，计划与同轮绑定且正文不进入事件记录',{skip:!process.getuid},async t=>{
+ const f=await fixture(t,planOptions())
+ await f.mode.begin()
+ const tracker=await openTracker(f.project.root,()=>{},{intervalMs:0,sources:['codex'],feedback:f.mode.feedback})
+ t.after(()=>tracker.close())
+ const scope={source:'codex',type:'prepare',requestId:ticket}
+ const text=order+'\r\n原有免运费规则继续保留。'
+ assert.equal(await send(f.project,{...scope,probe:true}),'ok')
+ assert.equal(await send(f.project,{...scope,probe:false,text}),'ok')
+ assert.ok(!JSON.stringify(tracker.state.events).includes(order))
+ const link={...scope,type:'bind',sessionId:'same',taskId:'one'}
+ assert.equal(await send(f.project,link),'ok')
+ assert.equal(await send(f.project,link),'invalid')
+ await f.add('test_first')
+ assert.equal(await planned(f,text.replace('\r','')),null)
+ await f.ready()
+ assert.equal(f.calls.length,1)
+ assert.equal(f.review.at(-1).request.text,text)
+ assert.equal(f.review.at(-1).plan.cases[0].prior,0)
+})
+test('提前计划后同一轮直接提交仍以直接原文为准，不二次调用模型',async t=>{
+ let count=0
+ const f=await fixture(t,{...planOptions(),planner:async()=>{count++;return {cases:[designCase]}}})
+ await f.mode.begin()
+ assert.ok(await pre(f,true))
+ assert.ok(await pre(f,false,order))
+ assert.ok(await f.prompt(order))
+ assert.ok(await attach(f))
+ assert.equal(count,1)
+ await f.add('test_first')
+ await f.submit()
+ await f.ready()
+ assert.equal(f.review.at(-1).request.origin,'direct')
+ assert.equal(f.calls.length,1)
+})
+test('历史规则按相关度选择，停用、过期、跳过、隐私和同名报告不得进入规划',()=>{
+ const group='DeliveryTest'
+ const rows=['foreign','shipping','skipped','dup','dup','edited','hidden','privateEntry'].map(name=>({group,name,status:name==='skipped'?'skipped':'pass'}))
+ const rules=['foreign','shipping','missing','skipped','dup','edited','hidden','privateEntry'].map(name=>({
+  tests:[name],enabled:name!=='hidden',evidenced:name!=='edited',
+  summary:name==='privateEntry'?'这是收货联系电话 1234567。':name==='foreign'?'汇率的精度不变。':'订单应当免配送费。'
+ }))
+ assert.deepEqual(planningHistory({text:order},rules,rows).map(i=>i.tests),[['shipping'],['foreign']])
 })

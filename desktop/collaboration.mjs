@@ -1,6 +1,6 @@
 import {javaInsertions} from './evidence-methods.mjs'
 import {opinionReply,reviewReason} from './reviewer.mjs'
-import {reviewContext} from './review-context.mjs'
+import {reviewContext,planningHistory} from './review-context.mjs'
 // Single-use, same-session review. Tests, branches and build configuration
 // remain under local control. No credentials or transcript access is required.
 import {demand,matchOrigin,ambiguousRelay,quoteGuidance,submitReceipt,inspectDemand,coverageReply} from './demand.mjs'
@@ -154,7 +154,7 @@ function changesReported(text){
    /(?:已|本次|这次|^|\s)(?:经|完成|成功|为.{1,12})?(?:新增|增加|添加|编写|补充|补齐|写入|新建|补写|补上|加入|创建|补了).{0,48}(?:测试|断言|用例|回归|Test\.|test_)|(?:已|完成|^)补测|(?:added|wrote|created|implemented).{0,30}tests?/i.test(part))
 }
 const deadline=20*60*1000
-export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,memories=[],rules=memories,rememberRules=false}){
+export async function createReview({baseline,root,source,allowRepair,run,notify,valid,refresh,delay=15000,automatic=false,started=()=>false,consult=null,planBefore=null,memories=[],rules=memories,rememberRules=false}){
  if(!['codex','claude'].includes(source))invalid()
  const project=await projectRoot(root)
  const original=suiteOf(baseline)
@@ -169,10 +169,12 @@ export async function createReview({baseline,root,source,allowRepair,run,notify,
 ${marker}`
  const ignored=new Set()
  const key=e=>e.sessionId+'|'+(e.taskId||'')
+ let plan=null,staged=null,bindExpiry=null
  let request=null,audit=null,extraRound=false,checkpoint=null,checkpointTests=null
  let descriptions=new Map(),nudge=false,opinion=null,impacted=[],initialCount=0
  const cancellation=new AbortController()
  const confirmed=()=>request?.origin==='direct'||request?.origin==='sender'&&request.comparison==='same'
+ const canonical=text=>text.replace(/\r\n/g,'\n').trim()
  const norm=name=>name.replace(/\(\)$/,'')
  function memoryEntry(){
   if(!rememberRules||!confirmed()||!added.length||audit?.rows.some(r=>r.state==='conflict')||
@@ -218,7 +220,7 @@ ${marker}`
    if(!context.tests.length||!context.implementations.length){
     opinion={kind:'skipped',reason:'没有足够的可核实源码与新增断言，未调用模型。'}
    }else{
-    const result=await consult({request,context,signal:cancellation.signal,snapshot:receipt.snapshot})
+    const result=await consult({request,context,plan:plan?.cases||[],signal:cancellation.signal,snapshot:receipt.snapshot})
     opinion={...result,coverage:context.coverage,included:context.tests.length,total:executedAdditions.length}
    }
   }catch(error){
@@ -239,8 +241,8 @@ ${marker}`
  function inform(next,detail,extra={}){
   if(automatic&&phase==='armed')startDeadline()
   phase=next
-  if(!active()){clearTimeout(expires);clearTimeout(timer);cancellation.abort()}
-  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound,opinion,impacted,...(next==='complete'?{memoryEntry:memoryEntry()}:{})}:{}),...extra})
+  if(!active()){clearTimeout(expires);clearTimeout(timer);clearTimeout(bindExpiry);staged=null;cancellation.abort()}
+  notify({phase,detail,source,repairRequested,...(automatic?{request,audit,extraRound,opinion,impacted,...(plan?{plan}:{}),...(next==='complete'?{memoryEntry:memoryEntry()}:{})}:{}),...extra})
  }
  function stop(detail='本轮协作已关闭。'){
   if(active())inform('stopped',detail)
@@ -253,6 +255,52 @@ ${marker}`
   guard()
   if(!state?.complete||state.worktree!==project.worktree)throw Error('无法确认当前项目版本。')
   return state
+ }
+ // Freeze this hypothesis before the developer can report any changes.
+ // No plan text is included in the developer's prompt. It is compared only
+ // after an independent, complete execution of the project tests.
+ async function design(input){
+  const startedAt=new Date().toISOString()
+  inform('planning','正在根据需求原文和历史规则拟定验收方案，暂不向开发会话透露场景。')
+  const history=planningHistory(input,rules,original.rows)
+  const scope={startedAt,snapshot:baseline.snapshot,historyCount:history.length}
+  try{
+   if((await snapshot()).snapshot!==baseline.snapshot)throw Error()
+   const result=await planBefore({request:input,history,signal:cancellation.signal,snapshot:baseline.snapshot})
+   guard()
+   if((await snapshot()).snapshot!==baseline.snapshot)throw Error()
+   const cases=result.cases.map(c=>Object.freeze({...c,priorSummary:history[c.prior-1]?.summary||''}))
+   if(!cases.length)throw Error()
+   plan=Object.freeze({...scope,finishedAt:new Date().toISOString(),cases:Object.freeze(cases)})
+   return true
+  }catch(error){
+   if(active())plan={...scope,cases:[],reason:reviewReason(error,'prepare')}
+   return false
+  }
+ }
+ async function prepare(input,ticket){
+  if(!active()||!planBefore||phase!=='armed'||businessIntent(input.text)!=='work'||!validOrigin(input.text))return false
+  if(!await design({...input,origin:'prepared'})){
+   if(active())stop('未能提前形成可核对的方案，未接收转交。')
+   return false
+  }
+  if(!active()||phase!=='planning')return false
+  staged={ticket,text:input.text,until:Date.now()+180000}
+  bindExpiry=setTimeout(()=>stop('本轮未及时绑定到开发会话，已丢弃临时方案。'),180000)
+  bindExpiry.unref?.()
+  inform('prepared','方案已生成，等待发送工具绑定本轮对话。尚未执行项目测试。')
+  return true
+ }
+ function bind(e){
+  if(!active()||!staged||staged.ticket!==e.requestId||staged.until<=Date.now()||!e.sessionId||!e.taskId)return false
+  if(phase!=='prepared'&&!(phase==='writing'&&request?.origin==='direct'&&session===e.sessionId&&task===e.taskId))return false
+  clearTimeout(bindExpiry)
+  staged.ticket=null
+  if(phase==='prepared'){
+   session=e.sessionId;task=e.taskId
+   inform('prepared','方案已锁定到本轮会话，等待开发结果和原文核对。')
+  }else staged=null
+  return true
  }
  async function submit(e){
   inform('testing','已收到补测提交，正在核对已有测试并执行完整工程。')
@@ -393,6 +441,18 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   if(e.type==='prompt'){
    if(e.text.startsWith('【验收助手反馈 ')||e.text.startsWith('【验收助手补测】'))return null
    const intent=automatic?businessIntent(e.text):null
+   // A direct submission is authoritative even if an adapter prepared it.
+   // A different submission must never inherit a previous plan.
+   if(phase==='prepared'){
+    if(task&&e.taskId!==task)return null
+    if(intent!=='work'||canonical(e.text)!==canonical(staged.text)){
+     stop('实际提交与准备的需求不一致，未沿用方案。')
+     return null
+    }
+    clearTimeout(bindExpiry)
+    if(!staged.ticket)staged=null
+    phase='armed'
+   }
    if(automatic&&phase==='armed'&&intent!=='work'){
     ignored.add(key(e))
     if(ignored.size>100)ignored.delete(ignored.values().next().value)
@@ -407,7 +467,15 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
    ignored.delete(key(e))
    if(automatic)request=demand(e.text,'direct')
    session=e.sessionId;task=e.taskId
-   inform('writing','已向当前会话提供本轮补测规则，等待开发工具提交。')
+   if(automatic&&planBefore&&request&&!plan&&validOrigin(request.text)){
+    await design(request)
+    if(!active()||phase!=='planning')return null
+    if((await snapshot()).snapshot!==baseline.snapshot){
+     stop('规划期间工程版本已改变，已丢弃旧方案并停止本轮。')
+     return null
+    }
+   }
+   inform('writing',plan?.cases.length?'独立方案已锁定，等待开发会话提交自己的用例。':'已向当前会话提供本轮补测规则，等待开发工具提交。')
    return {hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:automatic?guidance+'\n'+submitReceipt:guidance}}
   }
   if(e.type!=='stop')return null
@@ -433,6 +501,21 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
     return null
    }
    if(automatic){
+    if(phase==='prepared'){
+     if(!task||task!==e.taskId||e.stopHookActive||!staged||staged.ticket!==null)return null
+     const quoted=demand(originalReply,'relay')
+     if(!quoted||canonical(quoted.text)!==canonical(staged.text)||!validOrigin(quoted.text)){
+      inform('review','转交引文缺失或不一致，未运行测试或请求修复。')
+      return null
+     }
+     request={origin:'sender',text:staged.text,comparison:'same',prepared:true}
+     staged=null
+     if(!changesReported(e.text)&&!reportsImplementation(e.text)){
+      stop('本轮没有收到可核对的开发提交。')
+      return null
+     }
+     phase='writing'
+    }
     if(!['armed','writing'].includes(phase)||Boolean(e.stopHookActive)!==(nudge||extraRound))return null
     if(phase==='armed'){
      // Some desktop clients deliver a Stop without a user prompt. A bare
@@ -473,5 +556,5 @@ ${automatic?'修复完成后简述改动即可，助手会自动复验。':'修�
   }catch(error){fault(error);return null}
  }
  if(!automatic)startDeadline()
- return {feedback,observe,stop,active,guidance,marker,tag,dormant:()=>phase==='armed'}
+ return {feedback,prepare,bind,observe,stop,active,guidance,marker,tag,dormant:()=>phase==='armed'}
 }

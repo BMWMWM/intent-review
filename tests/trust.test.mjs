@@ -263,6 +263,7 @@ test('默认不授予模型或记忆权限，旧记录与原有测试授权兼�
   assert.equal(meta.independent,false)
   assert.equal(meta.memory,false)
   assert.equal(meta.persistComparison,false)
+  assert.equal(meta.planning,false)
   assert.equal(meta.reviewerPath,'')
   const raw=JSON.parse(await readFile(f.file,'utf8')).data
   for(const key of ['memory','entries','reviewerPath','independent','persistComparison'])assert.ok(!Object.hasOwn(raw,key))
@@ -270,12 +271,13 @@ test('默认不授予模型或记忆权限，旧记录与原有测试授权兼�
   assert.equal(restored.memory,false)
   assert.equal(restored.independent,false)
   assert.equal(restored.persistComparison,false)
+  assert.equal(restored.planning,false)
   await assert.rejects(f.store.rules(f.plan),/未开启/)
   await assert.rejects(f.store.changeRule(f.plan,{action:'add'}),/未开启/)
   assert.deepEqual(await f.store.memories(f.plan),[])
   assert.equal(await f.store.reviewer(f.plan),null)
   assert.equal(await f.store.clearMemories(f.plan),false)
-  for(const opt of [{independent:'true'},{memory:1},{reviewerPath:'fake'},{independent:true},
+  for(const opt of [{planning:true},{planning:'yes'},{independent:'true'},{memory:1},{reviewerPath:'fake'},{independent:true},
     {persistComparison:true},{persistComparison:'true',memory:true},{persistComparison:true,memory:true,source:'claude'},
     {independent:true,reviewerPath:'relative'},{independent:true,reviewerPath:process.execPath,source:'claude'}]){
     await assert.rejects(f.store.save(f.plan,{...options,...opt}))
@@ -305,7 +307,11 @@ test('独立审查绑定只读核实过的程序路径与内容，替换程序�
   await chmod(real,0o777)
   await assert.rejects(grant(real))
   await chmod(real,0o755)
+  const first=await f.store.save(f.plan,{...options,independent:true,planning:true,reviewerPath:real})
+  assert.equal(first.planning,true)
+  assert.equal((await f.reload()).planning,true)
   const saved=await grant(real)
+  assert.equal(saved.planning,false)
   assert.equal(saved.independent,true)
   assert.equal(saved.reviewerPath,real)
   assert.equal(await f.store.reviewer(f.plan),real)
