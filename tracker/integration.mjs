@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, isAbsolute } from 'node:path'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { digest, MiB, projectRoot } from './project.mjs'
-import { feedbackSources, hookTemplate, setup, standardTemplate } from './setup.mjs'
+import { feedbackSources, hookTemplate, planningTemplate, setup, standardTemplate } from './setup.mjs'
 
 export const paths = Object.freeze({
   codex: '.codex/hooks.json',
@@ -82,27 +82,30 @@ function parse(bytes) {
   } catch { invalid() }
 }
 
-function plan(ctx, snapshot, command, previous, removing, sessionStart) {
+function plan(ctx, snapshot, command, previous, removing, sessionStart, planning) {
   const {source, root, project} = ctx
   const data = parse(snapshot.bytes)
-  if (sessionStart && source!=='codex') invalid()
+  if (sessionStart && source!=='codex' || planning && !sessionStart) invalid()
   const generate = template => JSON.parse(setup(source,root,command,template)).hooks
   const standard = generate(standardTemplate)
   const extended = source==='codex' && generate(hookTemplate)
-  // Reading a v4 project must not force an upgrade or invalidate a remembered
-  // connection. Complete manual v5 definitions work without claiming them.
-  const installed = extended && ['UserPromptSubmit','Stop','SessionStart'].every(event =>
-    Array.isArray(data.hooks?.[event]) && data.hooks[event].some(item => equal(item,extended[event][0])))
-  const sessions = source==='codex' && (sessionStart || previous?.template===hookTemplate || installed)
-  const desired = sessions ? extended : standard
+  const planned = source==='codex' && generate(planningTemplate)
+  // Reading an old project never upgrades it. Recognize complete manual
+  // installations without taking ownership of any of their commands.
+  const installed = target => target && ['UserPromptSubmit','Stop','SessionStart'].every(event =>
+    Array.isArray(data.hooks?.[event]) && data.hooks[event].some(item => equal(item,target[event][0])))
+  const planningActive = source==='codex' && (planning || previous?.template===planningTemplate || installed(planned))
+  const sessions = source==='codex' && (planningActive || sessionStart || previous?.template===hookTemplate || installed(extended))
+  const desired = planningActive ? planned : sessions ? extended : standard
   const manual = [standard,generate(true)]
-  if (extended) manual.push(extended)
+  if (extended) manual.push(extended,planned)
   if (feedbackSources.includes(source)) {
     for (const version of [2,3]) manual.push(generate(version))
   }
   const events = Object.keys(desired)
   if (previous && (previous.source !== source || previous.worktree !== project.worktree ||
-      (previous.template !== undefined && ![2,3,standardTemplate,hookTemplate].includes(previous.template)) ||
+      (previous.template !== undefined && ![2,3,standardTemplate,hookTemplate,planningTemplate].includes(previous.template)) ||
+      (previous.template===planningTemplate && source!=='codex') ||
       typeof previous.command !== 'string' || !Array.isArray(previous.events) ||
       !Array.isArray(previous.created) || !previous.events.every(e => events.includes(e)) ||
       !previous.created.every(e => previous.events.includes(e)))) changed()
@@ -174,6 +177,7 @@ function plan(ctx, snapshot, command, previous, removing, sessionStart) {
   const managed = owned.length > 0
   const message = complete && manualOldHook ? '已保留旧版手动通知。如需回传验收反馈，请手动更新对应命令并在开发工具中重新审核。'
     : complete ? (managed ? '项目配置已就绪。' : '已找到匹配的手动配置，无需重复添加。')
+    : planningActive ? '确认后配置 Codex 会话通知，提交需求时最多等候 110 秒，以便先生成验收方案。请重新审核变更项，再开启本地对话。'
     : sessions ? '确认后配置 Codex 会话启动通知，调整提交和结束通知的等待时间。请逐项重新审核后再开启本地对话。'
     : feedbackSources.includes(source) && updated.length && previous.command === command ?
       '确认后更新助手添加的通知，支持回传验收反馈。请在开发工具中重新审核变更项，再新开本地对话。'
@@ -183,7 +187,7 @@ function plan(ctx, snapshot, command, previous, removing, sessionStart) {
   // If the user replaced the file, stale ownership of an empty file, hooks
   // object or empty event array must not carry over to a fresh installation.
   const receipt = !managed && !added.length ? null : {
-    source, worktree:project.worktree, command, template:sessions?hookTemplate:standardTemplate,
+    source, worktree:project.worktree, command, template:planningActive?planningTemplate:sessions?hookTemplate:standardTemplate,
     events:events.filter(e=>owned.includes(e)||added.includes(e)),
     created, hooksCreated:hooksMissing || (managed && !!previous.hooksCreated),
     fileCreated:!snapshot.before || (managed && !!previous.fileCreated),
@@ -192,7 +196,8 @@ function plan(ctx, snapshot, command, previous, removing, sessionStart) {
   return {receipt, output:complete ? undefined : data, info:{
     state, message, path:paths[source], revision:snapshot.revision, exists:!!snapshot.before,
     events, managed, added, updated, feedbackReady:complete&&!manualOldHook&&feedbackSources.includes(source),
-    sessionReady:!!(complete&&sessions&&!manualOldHook)
+    sessionReady:!!(complete&&sessions&&!manualOldHook),
+    planningReady:!!(complete&&planningActive&&!manualOldHook)
   }}
 }
 
@@ -246,7 +251,7 @@ async function run(root,source,command,previous,action,revision,options) {
     const ctx = {root,source,project,file,dir:dirname(file)}
     const snapshot = inspect(ctx)
     if (action !== 'preview' && revision !== snapshot.revision) changed()
-    const result = plan(ctx,snapshot,command,previous,action === 'remove',options?.sessionStart===true)
+    const result = plan(ctx,snapshot,command,previous,action === 'remove',options?.sessionStart===true,options?.planning===true)
     if (action === 'preview') return result.info
     if (result.output !== undefined) commit(ctx,snapshot,result.output)
     return result.receipt

@@ -5,6 +5,7 @@ export const hookSources = Object.freeze(['claude','qwen','codex','cursor'])
 // comparison only, including the original boolean legacy argument (v0.1).
 export const standardTemplate = 4
 export const hookTemplate = 5
+export const planningTemplate = 6
 export const feedbackSources = Object.freeze(['codex','claude'])
 export const codexSessionSources = Object.freeze(['startup','resume','clear','compact','fork'])
 const quote = text => "'" + text.replaceAll("'", "'\\''") + "'"
@@ -28,16 +29,18 @@ export function setup(source, root, command, template = standardTemplate) {
   const events = ['UserPromptSubmit','Stop']
   if (source !== 'codex') events.push('StopFailure')
   if (source === 'claude' || source === 'codex') events.push('Interrupt')
-  const sessions = template === hookTemplate && source === 'codex'
+  const planning = template === planningTemplate && source === 'codex'
+  const sessions = planning || template === hookTemplate && source === 'codex'
   if (sessions) events.push('SessionStart')
   return JSON.stringify({hooks:Object.fromEntries(events.map(event => {
     const stop = source === 'codex' && event === 'Stop'
-    if ([standardTemplate,hookTemplate].includes(template) && feedbackSources.includes(source) &&
+    if ([standardTemplate,hookTemplate,planningTemplate].includes(template) && feedbackSources.includes(source) &&
         ['UserPromptSubmit','Stop','SessionStart'].includes(event)) {
       const type = event === 'SessionStart' ? 'session' : event === 'Stop' ? 'stop' : 'prompt'
-      // Retain the v4 commands byte for byte; only approved v5 Codex projects
-      // can wait for a cold start and the first full engineering test.
-      const timeout = type === 'stop' ? (sessions?330:155) : (sessions?12:4)
+      // V6 only extends the prompt hook. Existing native receipts and
+      // ordinary connections must still match their original definitions.
+      const timeout = planning && type === 'prompt' ? 110 :
+        type === 'stop' ? (sessions?330:155) : (sessions?12:4)
       return [event,[{hooks:[{type:'command',command:feedback(type),async:false,timeout}]}]]
     }
     // Receipt matching must reproduce the earlier one-way templates exactly.

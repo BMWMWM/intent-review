@@ -65,9 +65,8 @@ test('Codex 主会话接受官方来源，无需轮次，不读取对话路径�
 
 test('Codex 冷启动可等待项目恢复，提示和会话响应超过旧版内部时限仍送达',unix,async t=>{
   const {root,input,invoke}=await fixture(t)
-  for(const type of ['session','prompt']){
-    assert.deepEqual(feedbackLimits('codex',type),{callback:8500,socket:9000,client:9500})
-  }
+  assert.deepEqual(feedbackLimits('codex','session'),{callback:8500,socket:9000,client:9500})
+  assert.deepEqual(feedbackLimits('codex','prompt'),{callback:90000,socket:92000,client:94000})
   assert.deepEqual(feedbackLimits('codex','stop'),{callback:311000,socket:315000,client:320000})
   assert.deepEqual(feedbackLimits('claude','prompt'),{callback:2400,socket:2600,client:2900})
   const prompt={hookSpecificOutput:{...guidance.hookSpecificOutput,hookEventName:'UserPromptSubmit'}}

@@ -9,12 +9,16 @@ const maxRequest = 128 * 1024
 // Cold-start Codex hooks need time to attach to the restored project. End the
 // callback before the socket and the socket before the CLI. v4 command hooks
 // still have their own shorter timeout in the client.
-export function feedbackLimits(source,type) {
+export function feedbackLimits(source,type,probe=false) {
   if (!feedbackSources.includes(source)) return
   if (source === 'codex' && (type === 'origin' || type === 'compare')) return {callback:2400,socket:2600,client:2900}
+  if (source === 'codex' && type === 'prepare') return probe ?
+    {callback:7000,socket:11500,client:12000} : {callback:82000,socket:83000,client:84000}
+  if (source === 'codex' && type === 'bind') return {callback:5000,socket:5400,client:5800}
   if (type === 'stop') return source === 'codex' ?
     {callback:311000,socket:315000,client:320000} : {callback:139000,socket:140000,client:145000}
-  if (source === 'codex' && (type === 'session'||type === 'prompt')) {
+  if (source === 'codex' && type === 'prompt') return {callback:90000,socket:92000,client:94000}
+  if (source === 'codex' && type === 'session') {
     return {callback:8500,socket:9000,client:9500}
   }
   if (type === 'prompt') return {callback:2400,socket:2600,client:2900}
@@ -75,7 +79,7 @@ export async function listen(project, isAllowed, receive) {
       if (data?.worktree !== project.worktree || !isAllowed(data.source)) return socket.end('off')
       if (data.type === 'available') return socket.end('ready')
       // Only the two synchronous clients can wait for a native response.
-      const limits = feedbackLimits(data.source,data.type)
+      const limits = feedbackLimits(data.source,data.type,data.probe)
       if (limits) socket.setTimeout(limits.socket)
       receive(data).then(ok => socket.end(ok), () => socket.end('invalid'))
     })
@@ -115,7 +119,7 @@ export async function send(project, event) {
   if (Buffer.byteLength(data) > maxRequest) throw unavailable()
   return new Promise((resolve,reject) => {
     const socket = connect(file,() => socket.write(data))
-    const feedback = feedbackLimits(event.source,event.type)
+    const feedback = feedbackLimits(event.source,event.type,event.probe)
     const timeout = feedback?.client ?? (event.source === 'manual' ? 10000 : 1200)
     socket.setTimeout(timeout, () => socket.destroy())
     socket.on('error',err => {
@@ -135,6 +139,9 @@ export async function send(project, event) {
     socket.on('close',() => resolve(response))
   })
 }
+
+export const validTicket = value => typeof value === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
 
 export function mask(text) {
   if (typeof text !== 'string') return ''

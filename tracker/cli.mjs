@@ -5,13 +5,15 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { writeSync } from 'node:fs'
 import { projectRoot, relativeName, MiB } from './project.mjs'
-import { codexStop, comparisonDigest, feedbackJSON, mask, send, validOrigin } from './bridge.mjs'
+import { codexStop, comparisonDigest, feedbackJSON, mask, send, validOrigin, validTicket } from './bridge.mjs'
 import { codexSessionSources, feedbackSources, hookSources } from './setup.mjs'
 
 const suggestionHeader = 'This is an app-generated request for a suggested next user message. The user did not write this message.'
 const validId = value => typeof value === 'string' && /^[\p{L}\p{N}._:@+-]{1,128}$/u.test(value)
 
 const help = `本轮验收接入工具。需先打开相同项目并授权来源。
+  prepare --project /项目绝对路径                       发送前从标准输入读入原文，准备成功后仅输出一次性票据
+  bind --project /项目绝对路径 --session 会话编号 --task 轮次编号 --ticket 票据  仅关联刚转交的同一轮需求
   origin --project /项目绝对路径 --session 会话编号 --task 轮次编号  仅供发送端通过标准输入核对已转交的业务文本
   compare --project /项目绝对路径 --session 会话编号 --task 轮次编号  仅向本机发送绑定当前轮的比对指纹
   prompt --project .                                  从标准输入分享本轮要求
@@ -74,6 +76,11 @@ export function fromHook(project, source, data) {
       const prefix = 'Generate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this local project: '
       if (start[0].trimEnd()==='# Overview' && preview?.startsWith(prefix) &&
           inProject(preview.slice(prefix.length))) return
+      // Never mistake a partial request (e.g. with a late read-only
+      // restriction removed by clipping) for the complete user turn.
+      if (!data.prompt.isWellFormed() || data.prompt.length >= 4200 ||
+          Buffer.byteLength(data.prompt)>16*1024)
+        return {...event,type:'error',text:'本轮原文过长或编码异常，已跳过自动处理。'}
     }
     const text = mask(source === 'qwen' ? data.submitted_prompt : data.prompt)
     if (text) return {...event, type:'prompt',text}
@@ -89,15 +96,16 @@ export function fromHook(project, source, data) {
     return {...event,type:'error',text:'本轮响应中断或出错，仍需核对执行结果。'}
 }
 
-export async function runCli(args,{canWake,wake,canWakeComparison}={}) {
+export async function runCli(args,{canWake,wake,canWakeComparison,canWakePlanning}={}) {
   const [type,...rest] = args
   if (!type || type === '--help' || type === 'help') { console.log(help); return 0 }
   const hook = type === 'hook'
-  const receipt = type === 'origin' || type === 'compare'
+  const receipt = ['origin','compare','prepare','bind'].includes(type)
   try {
     const str = {type:'string'}
     const {values:v,tokens} = parseArgs({args:rest,tokens:receipt,options:{
       project:str,session:str,task:str,source:str,run:str,report:str,feedback:str,
+      ...(type==='bind'?{ticket:str}:{}),
       path:{...str,multiple:true},bind:{...str,multiple:true}
     }})
     if (!v.project || (hook && !path.isAbsolute(v.project))) throw new Error()
@@ -108,19 +116,30 @@ export async function runCli(args,{canWake,wake,canWakeComparison}={}) {
     }
     if (receipt) {
       const keys = tokens.map(t=>t.name)
-      if (keys.length !== 3 || !['project','session','task'].every(k=>keys.includes(k)) ||
-          !path.isAbsolute(v.project) || !validId(v.session) || !validId(v.task)) throw new Error()
+      const expected = type==='prepare'?['project']:['project','session','task']
+      if (type==='bind') expected.push('ticket')
+      if (keys.length !== expected.length || !expected.every(k=>keys.includes(k)) ||
+          !path.isAbsolute(v.project) || type!=='prepare'&&(!validId(v.session)||!validId(v.task)) ||
+          type==='bind'&&!validTicket(v.ticket)) throw new Error()
       const project = await projectRoot(v.project)
-      const scope = {source:'codex',type,sessionId:v.session,taskId:v.task,requestId:randomUUID()}
-      // Only a signed, project-specific opt-in may wake a cold comparison.
+      const scope = {source:'codex',type,requestId:type==='bind'?v.ticket:randomUUID()}
+      if (type!=='prepare') Object.assign(scope,{sessionId:v.session,taskId:v.task})
+      if (type==='bind') {
+        // Never wake or read stdin. Only the same running listener can
+        // consume a ticket, regardless of the age of the local grant.
+        if (await send(project,scope) !== 'ok') throw new Error()
+        return 0
+      }
+      // Only a signed, project-specific opt-in may wake the corresponding path.
       // A refusal, slow response or unsafe path is final. Never resend a body.
       const probe = () => send(project,{...scope,probe:true})
       let ready
       try { ready = await probe() }
       catch (err) {
-        if (type !== 'compare' || !['ENOENT','ECONNREFUSED'].includes(err.code) ||
-            typeof canWakeComparison !== 'function' || typeof wake !== 'function' ||
-            await canWakeComparison(project) !== true || await wake(project) !== true) throw err
+        const approve=type==='compare'?canWakeComparison:type==='prepare'?canWakePlanning:null
+        if (!['ENOENT','ECONNREFUSED'].includes(err.code) ||
+            typeof approve !== 'function' || typeof wake !== 'function' ||
+            await approve(project) !== true || await wake(project) !== true) throw err
         ready = await probe()
       }
       if (ready !== 'ok') throw new Error()
@@ -128,6 +147,10 @@ export async function runCli(args,{canWake,wake,canWakeComparison}={}) {
       if (!validOrigin(input)) throw new Error()
       const text = type === 'compare' ? comparisonDigest(project.worktree,v.session,v.task,input) : input
       if (await send(project,{...scope,probe:false,text}) !== 'ok') throw new Error()
+      if (type==='prepare') {
+        writeSync(1,scope.requestId)
+        return 0
+      }
       console.log(type === 'compare' ? '本轮比对指纹已接收。' : '发送端回执已接收，仅用于核对本轮内容。')
       return 0
     }
@@ -152,7 +175,7 @@ export async function runCli(args,{canWake,wake,canWakeComparison}={}) {
       }
     }
     if (hook) {
-      event = fromHook(project,v.source,JSON.parse(await stdin(MiB,1500)))
+      event = fromHook(project,v.source,JSON.parse(await stdin(MiB,1500,v.source==='codex')))
       if (!event) return 0
       if (v.feedback && event.type !== v.feedback && !(event.type === 'error' && v.feedback !== 'session')) return 0
       if (needsWake) {
