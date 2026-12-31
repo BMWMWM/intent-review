@@ -747,7 +747,13 @@ async function boot(){
  }
  const launch=process.argv.indexOf('--trusted-workspace')
  const target=code&&app.isPackaged&&launch>0?process.argv[launch+1]:''
- if(!app.requestSingleInstanceLock({target})){app.quit();return}
+ if(!app.requestSingleInstanceLock({target})){
+  // The original instance has already received the wake request. There
+  // are no windows, runners or grants to drain in this short-lived process.
+  // On macOS a normal quit before app readiness can leave it resident.
+  if(target)return app.exit(0)
+  app.quit();return
+ }
  ownsWindow=true;syncWindow()
  app.on('second-instance',(_event,_args,_cwd,extra)=>{if(extra?.target)void wakeWindow(extra.target);else show()})
  await app.whenReady()

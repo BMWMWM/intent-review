@@ -185,6 +185,13 @@ try{
  assert.match(restartReceipt,/已接收/)
  await wait('旧会话核对已开启')
  await wait('已记住 5 条业务规则')
+ if(packaged&&process.platform==='darwin'){
+  // A second project event can race startup. Its hand-off must terminate
+  // without a window, even while the first instance holds a pending ticket.
+  execFileSync(exe,['--trusted-workspace',project],{
+   cwd:project,env:opts,timeout:10000,killSignal:'SIGKILL',stdio:'ignore'
+  })
+ }
  assert.equal((await stat(report)).mtimeMs,savedAt)
  assert.equal(await confirmCount(),0)
  await writeFile(path.join(project,'test_restart.py'),'from price import price\ndef test_restart():\n    assert price(9)==9\n')
