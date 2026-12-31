@@ -21,7 +21,7 @@ const staticMethods=[
  ['LocalTime','parse','String'],['LocalDateTime','of','int','int','int','int','int'],
  ['LocalDateTime','of','LocalDate','LocalTime'],['LocalDateTime','parse','String'],
  ['Instant','parse','String'],['YearMonth','of','int','int'],['YearMonth','parse','String'],
- ['Period','of','int','int','int'],['Period','ofDays','int'],['Period','ofMonths','int'],['Period','ofYears','int'],
+ ['Period','of','int','int','int'],['Period','ofWeeks','int'],['Period','parse','String'],['Period','ofDays','int'],['Period','ofMonths','int'],['Period','ofYears','int'],
  ['Duration','ofDays','long'],['Duration','ofHours','long'],['Duration','ofMinutes','long'],
  ['Duration','ofSeconds','long'],['BigDecimal','valueOf','long']
 ]
@@ -134,7 +134,7 @@ function date(s){
 }
 const time=/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/
 const timestamp=s=>date(s.slice(0,10))&&s[10]==='T'&&time.test(s.slice(11))
-const period=s=>/^P(?=\d)(?:\d{1,3}Y)?(?:\d{1,3}M)?(?:\d{1,3}D)?$/.test(s)
+const period=s=>/^P(?=\d)(?:\d{1,3}Y)?(?:\d{1,3}M)?(?:\d{1,3}W)?(?:\d{1,3}D)?$/.test(s)
 function validLiteral(s){
  if(numberPattern.test(s)||/^[A-Z]{3}(?: -?\d{1,6}(?:\.\d{1,6})?)?$/.test(s)||time.test(s))return true
  const pair=s.split('/')
@@ -237,68 +237,121 @@ function expression(input,{types,selected}){
 
 // Establish a correspondence between a typed, literal oracle and the
 // visible planned result. No expected value is computed with the project.
+function countWord(word){
+ const digit=s=>'零一二三四五六七八九'.indexOf(s==='两'?'二':s)
+ if(word.length===1)return word==='十'?'10':String(digit(word))
+ const match=word.match(/^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/)
+ return match?String((match[1]?digit(match[1]):1)*10+(match[2]?digit(match[2]):0)):word
+}
 function normalized(text){
  return text.normalize('NFKC').replace(/负\s*(?=\d)/g,'-')
   .replace(/(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})[日号]/g,(_,y,m,d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0'))
-  .replace(/([零一二两三四五六七八九十])(?=天|日|周|月|人|个|元|分|次)/g,s=>s==='两'?'2':String('零一二三四五六七八九十'.indexOf(s)))
+  .replace(/[零一二两三四五六七八九十]+(?=(?:个)?(?:天|周|月|年|人|次|元|分|日|星期|礼拜))/g,countWord)
 }
 function polarity(method,text){
  const words={
-  contains:'包含|包括|落在|属于|覆盖|命中|计入|纳入|在班|在岗|在内|排班日|生效',
-  encloses:'包含|包住|覆盖',overlaps:'重叠|重合|交集|相交|冲突',
-  abuts:'相邻|相接|接壤|首尾衔接',isConnected:'连接|连通|相连|连续',
-  isEmpty:'空区间|为空|零天',isAfter:'之后|晚于',isBefore:'之前|早于'
+  contains:'包含|包括|落在|属于|覆盖|命中|计入|纳入|在班|在岗|在内|排班日|生效|上班|值班|出勤|工作日',
+  encloses:'包含|包住|覆盖',overlaps:'重叠|重合|交集|相交|冲突|重复(?:值班|排班|出勤)',
+  abuts:'相邻|相接|接壤|首尾衔接|紧邻',isConnected:'连接|连通|相连|连续|连起来|连成(?:一|1)段',
+  isEmpty:'空区间|为空|0天',isAfter:'之后|晚于',isBefore:'之前|早于'
  }
- if(!Object.hasOwn(words,method))return null
- const predicate=words[method]
- const neg=/不|无|未|非|否|没|排除/
- const matches=[...text.matchAll(new RegExp('(?:'+predicate+')','g'))]
- if(!matches.length)return null
- const signs=matches.map(m=>!neg.test(text.slice(Math.max(0,m.index-7),m.index).split(/[，、。；]/).at(-1)))
- return signs.every(b=>b===signs[0])?String(signs[0]):null
+ if(!Object.hasOwn(words,method)||/可能|也许|不确定|是否|未必|不一定|不得不|不能不|不是不|并非不|不无|并非没有|不排除/.test(text))return null
+ if(method==='contains'&&/重复|冲突|重叠/.test(text))return null
+ const signs=[]
+ for(const clause of text.split(/[,，、。；;！!？?]/)){
+  for(const hit of clause.matchAll(new RegExp(words[method],'g'))){
+   const prefix=clause.slice(0,hit.index).replace(/不同|不同行|不变|无论|无关/g,'')
+   const neg=prefix.match(/不|未|无|非|否|没|排除/g)||[]
+   if(neg.length>1||neg.length&&!/(?:不|未|无|非|没|排除)(?:再|属于|用|需要|需|能|得|应当|应该|应|会|可|必|予|被|作|有|是|允许|算作|算|视为|构成|存在|发生|安排|继续|正常|要求|当作|任何|互相|相互|有效|认定为|产生){0,4}$/.test(prefix))return null
+   signs.push(neg.length===0)
+  }
+ }
+ return signs.length&&signs.every(b=>b===signs[0])?String(signs[0]):null
 }
 function anchored(result,assertion,item){
  if(!validScalar(assertion,result.type))return false
  const text=normalized(item.expected)
  if(result.type==='boolean')return polarity(result.method,text)===assertion
+ if(/不(?:应|等于|是|可能|超过|足|少于|低于|高于|到|会|能)|未达到|不确定|大于|小于|至少|最多|可能|至多|约为|多于|少于/.test(text))return false
  if(['int','long','BigDecimal'].includes(result.type)){
   const numbers=text.replace(/\d{4}-\d\d-\d\d/g,'').match(/-?\d+(?:\.\d+)?/g)||[]
   return numbers.length>0&&numbers.every(s=>s===assertion)
  }
+ if(result.type==='LocalDate'){
+  const matches=text.match(/\d{4}-\d\d-\d\d/g)||[]
+  if(matches.length!==1||matches[0]!==assertion)return false
+  if(/撤班日|结束日|到期日|截止日|终止日|退房日|离店日/.test(text)&&/Start|Begin|Inclusive/.test(result.method))return false
+  if(/开始日|起始日|入住日/.test(text)&&/End|Until/.test(result.method))return false
+  if(/最后(?:一|1)天|最后(?:上班|值班)日/.test(text)&&/^(?:getStart|getEnd)$/.test(result.method))return false
+  return true
+ }
  return text.includes(assertion)
+}
+
+// Normalize calendar periods to years, months and days, not a count of
+// seconds: neither a calendar month nor a year has a fixed day count.
+function periodParts(token){
+ if(!period(token))return null
+ const n=unit=>Number(token.match(new RegExp('(\\d+)'+unit))?.[1]||0)
+ return [n('Y'),n('M'),7*n('W')+n('D')]
+}
+function durationMatches(text,code){
+ const parts=[...code.matchAll(/\bP(?:\d+[YMWD])+(?=[/"])/g)].map(m=>periodParts(m[0]))
+ for(const m of code.matchAll(/\bPeriod\.of(Days|Weeks|Months|Years)?\(([^()]*)\)/g)){
+  const p=m[2].split(', ').map(Number)
+  parts.push(!m[1]?p:m[1]==='Months'?[0,p[0],0]:m[1]==='Years'?[p[0],0,0]:[0,0,m[1]==='Weeks'?7*p[0]:p[0]])
+ }
+ if(!parts.length)return true
+ if(parts.length!==1||!parts[0]?.every(n=>Number.isInteger(n)&&n>=0))return false
+ const raw=text.replace(/\d{4}-\d\d-\d\d/g,' ')
+ const expected=[...raw.matchAll(/P(?:\d+[YMWD])+/g)].map(m=>periodParts(m[0]))
+ if(!expected.length){
+  const seen=new Set(),values=[0,0,0]
+  const tokens=raw.matchAll(/(\d+)\s*(?:个)?(?:自然)?(年|月|周|星期|礼拜|天|日)/g)
+  for(const m of tokens){
+   if(seen.has(m[2])||m[1].length>3)return false
+   seen.add(m[2])
+   const index=m[2]==='年'?0:m[2]==='月'?1:2
+   values[index]+=Number(m[1])*(/周|星期|礼拜/.test(m[2])?7:1)
+  }
+  if(seen.size)expected.push(values)
+ }
+ return expected.length===1&&expected[0]?.every((x,i)=>x===parts[0][i])
+}
+function dateInputs(item,result,scenario){
+ const given=scenario.match(/\d{4}-\d\d-\d\d/g)||[]
+ const dates=[...result.code.matchAll(/LocalDate\.of\((\d{4}), (\d\d?), (\d\d?)\)|\d{4}-\d\d-\d\d/g)]
+  .map(m=>m[1]?m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'):m[0])
+ if(!dates.length&&!given.length)return true
+ if(!dates.length||!dates.every(date)||!durationMatches(scenario,result.code))return false
+ const calls=result.code.replace(/java\.time\.\w+\.parse\(/g,'(')
+ if(/导入|解析/.test(item.scenario)&&!calls.includes('.parse('))return false
+ if(/\.ofClosed\(/.test(calls)&&!/闭区间|首尾均含|含结束日|包含结束日|结束日也(?:上班|计入)/.test(scenario))return false
+ // A queried boundary can be referred to by name instead of repeating
+ // a date. Never infer which endpoint was meant from the expected polarity.
+ if(result.method==='contains'&&dates.length===3){
+  const target=item.expected+' '+(scenario.split(/[。；,，;]|查询|判断|检查|核对/).filter(Boolean).at(-1)||'')
+  const start=/开始日|首日|起始日|第一天|开始当天/.test(target)
+  const end=/撤班日|撤班当|结束日|截止日|结束当天|到期当天|终止日/.test(target)
+  if(start!==end&&dates[2]!==dates[start?0:1])return false
+  if(given.length===2&&start!==end)given.push(dates[2])
+ }
+ if(given.length===3&&dates.length===4&&dates[1]===dates[2]&&/交接|接班|衔接|相邻/.test(scenario))given.splice(1,0,given[1])
+ return dates.length===given.length&&dates.every((d,i)=>d===given[i])
 }
 function groundedInput(item,result){
  const scenario=normalized(item.scenario)
- const actualDays=[...result.code.matchAll(/LocalDate\.of\((\d{4}), (\d\d?), (\d\d?)\)/g)].map(m=>m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'))
- actualDays.push(...result.atoms.flatMap(s=>s.match(/\d{4}-\d\d-\d\d/g)||[]))
- if(actualDays.length&&!actualDays.every(day=>scenario.includes(day)))return false
- if(/导入|解析/.test(item.scenario)&&!result.code.includes('.parse(')&&actualDays.length)return false
- const nums=scenario.replace(/一个/g,'1').replace(/([二两三四五六七八九])个/g,(_,s)=>s==='两'?'2':String('零一二三四五六七八九'.indexOf(s)))
- const amounts=(nums.match(/-?\d+(?:\.\d+)?/g)||[]).map(Number)
- if(!actualDays.length&&result.atoms.some(a=>numberPattern.test(a)&&!amounts.includes(Number(a))))return false
- // Avoid evaluating a case containing an input period the plan never
- // mentioned. Unexpected periods must not trigger
- // an automatic repair against a different business rule.
- if(/(?:Period\.|P\d+[YMD])/.test(result.code)&&!/[年月天周]|P\d+[YMD]|持续/.test(scenario))return false
+ if(!dateInputs(item,result,scenario))return false
+ const amounts=(scenario.match(/-?\d+(?:\.\d+)?/g)||[]).map(Number)
+ if(!/\d{4}-\d\d-\d\d/.test(scenario)&&result.atoms.some(a=>numberPattern.test(a)&&!amounts.includes(Number(a))))return false
  return result.atoms.length>0
 }
 function safeFeedback(item,result,request){
- if(!item.feedback||/冲突待定|可能|尚未|不明确|未说明|不确定|视情况|如果允许/.test(item.expected))return ''
- const scenario=normalized(item.scenario)
- const dates=[...scenario.matchAll(/\d{4}-\d\d-\d\d/g)].map(x=>x[0])
- // Only relay date calculations when every dated argument is present in
- // the input. Formatting differences do not change the date.
- const args=[...result.code.matchAll(/LocalDate\.of\((\d{4}), (\d\d?), (\d\d?)\)/g)].map(m=>m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'))
- args.push(...result.atoms.flatMap(s=>s.match(/\d{4}-\d\d-\d\d/g)||[]))
- if(args.some(d=>!dates.includes(d))||dates.some(d=>!args.includes(d)))return ''
- if(!result.atoms.length)return ''
- // Avoid asking the coding agent to resolve an apparent conflict between
- // an older hypothesis and a newly stated change in policy.
+ if(!item.feedback||/冲突待定|可能|尚未|不明确|未说明|视情况|如果允许/.test(item.expected))return ''
  if(item.prior&&/改为|更改|取代|替换|不再|取消原|以本次|作废|废弃/.test(request.text))return ''
  const feedback=item.scenario+' 预期为'+item.expected
  return feedback.length<=300?feedback:''
 }
-
 function render(rows){
  const className='IntentAcceptanceProbe'
  const lines=rows.map(({result,assertion},i)=>{

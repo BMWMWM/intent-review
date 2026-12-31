@@ -845,7 +845,9 @@ function isolationView(){
  }).join('')
  const title=proof.retest?'独立隔离复验':'独立隔离测试'
  const counts=items.length?' · 通过 '+Number(proof.passed)+' / '+items.length:''
- const detail=proof.total?'已生成 '+Number(proof.total)+' 项，对应方案共 '+Number(proof.planned)+' 项。':''
+ const missing=Number(proof.planned)-Number(proof.total)
+ const detail=proof.total?'已生成 '+Number(proof.total)+' 项，对应方案共 '+Number(proof.planned)+' 项。'+
+  (missing>0?'另有 '+missing+' 项未生成可核对的独立断言。':''):''
  const version=proof.digest?'<small>测试摘要　'+safe(proof.digest.slice(0,12))+(proof.retest?' · 沿用修复前断言':'')+'</small>':''
  const code=proof.source?'<details class="isolatedCode"><summary>查看独立测试源码</summary><pre><code>'+safe(proof.source)+'</code></pre></details>':''
  return '<details class="demandAudit isolatedPanel" open><summary>'+title+counts+'</summary>'+
@@ -861,14 +863,18 @@ function planView(){
  const list=plan.cases.map((item,i)=>{
   const check=checks?.[i],covered=check?.state==='covered'&&check.method
   const partial=check?.state==='partial'&&check.method
+  const independent=relay.isolated?.rows?.find(test=>test.index===i)
+  const evidence=independent?({pass:'独立断言通过',fail:'独立断言失败',error:'独立执行异常'}[independent.status]||'独立用例待核对'):
+   relay.isolated?.rows?'未生成独立断言':''
   const label=covered?'有对应断言':partial?'部分有依据':check?.state==='gap'?'缺少断言':checks||relay.opinion?'待核对':'待执行'
   return '<li><b class="'+(covered?'bound':'unresolved')+'">'+label+'</b><div>'+safe(item.scenario)+
    '<p>预期　'+safe(item.expected)+'</p><small>'+(item.prior?'历史规则':'本轮原文')+'　'+safe(item.basis)+'</small>'+
-   (covered||partial?'<small>对应方法　'+safe(check.method)+'</small>':'')+'</div></li>'
+   (covered||partial?'<small>工程方法　'+safe(check.method)+'</small>':'')+
+   (evidence?'<small>'+evidence+'</small>':'')+'</div></li>'
  }).join('')
  return '<details class="demandAudit prePlan" open><summary>开发前验收方案 · '+plan.cases.length+' 个场景 · 参考 '+Number(plan.historyCount)+' 条规则</summary>'+
   '<p>'+safe(time)+' 已生成 · 工程版本 '+safe(plan.snapshot.slice(0,10))+' · 方案未提前发给开发会话</p><ul>'+list+'</ul>'+
-  '<p>按首次全量通过时选取的断言核对。部分有依据表示仍有条件未覆盖，后续补测结果单独显示。</p></details>'
+  '<p>左侧判断只针对工程断言。独立断言另列，部分有依据表示仍有条件未覆盖。</p></details>'
 }
 function secondView(){
  const o=relay.opinion
@@ -910,7 +916,7 @@ function relayBar(){
  const order=['armed','writing','testing','repair','retesting']
  const step=['planning','prepared'].includes(relay.phase)?0:order.indexOf(['checking','isolating'].includes(relay.phase)?'testing':relay.phase)
  const done=relay.phase==='complete'
- const unresolved=done&&relay.automatic&&(relay.isolated&&!['pass','replayed'].includes(relay.isolated.status)||relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
+ const unresolved=done&&relay.automatic&&(relay.isolated&&(!['pass','replayed'].includes(relay.isolated.status)||relay.isolated.total<relay.isolated.planned)||relay.plan&&(!relay.plan.cases.length||relay.plan.cases.some((_,i)=>relay.opinion?.checks?.[i]?.state!=='covered'))||!relay.audit?.rows.length||relay.audit.rows.some(r=>r.state!=='evidence')||relay.request?.origin==='relay'||relay.request?.comparison==='unavailable'||relay.audit?.risks?.length||relay.opinion&&relay.opinion.kind!=='none')
  const heading=unresolved?'用例通过，需求待核对':relayTitles[relay.phase]
  const details=[relay.detail,relay.summary].filter(Boolean).map(s=>`<p>${safe(s)}</p>`).join('')
  return `<section class="relayBar"><div class="row">

@@ -192,7 +192,7 @@ try{
  const seq={...base,tag:'isolated',plan}
  await send('review',{...seq,phase:'isolating',isolated:{status:'waiting',detail:'独立测试已生成，等待本轮提交。',...locked}})
  await p.getByText('Codex · 正在独立隔离测试',{exact:true}).waitFor()
- assert.match(await box.innerText(),/已生成 2 项，对应方案共 3 项/)
+ assert.match(await box.innerText(),/已生成 2 项，对应方案共 3 项.*另有 1 项未生成可核对的独立断言/)
  const rows=[
   {index:0,scenario:'优惠活动期间重复查看订单。',expected:'合计九十元。',actual:'90',status:'pass'},
   {index:1,scenario:'退款后金额低于门槛。',expected:'应收九十九元。',actual:'89',status:'fail'}
@@ -212,6 +212,8 @@ try{
  assert.match(await box.locator('li').last().innerText(),/修复前断言失败.*实际值 89.*修复后实际值 99/s)
  assert.match(await box.innerText(),/d53143af6a64.*沿用修复前断言/)
  assert.match(await box.innerText(),/不计入项目测试总数/)
+ assert.equal(await panel.getByText('独立断言通过',{exact:true}).count(),2)
+ assert.equal(await panel.getByText('未生成独立断言',{exact:true}).count(),1)
  await box.locator('.isolatedCode summary').click()
  assert.equal(await box.locator('pre code').textContent(),source)
  assert.equal(await p.locator('#unexpected-node').count(),0)
