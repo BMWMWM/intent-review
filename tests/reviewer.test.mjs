@@ -379,3 +379,16 @@ test('单条断言不能证明多个独立边界，旧版金额列表也只认�
  const incomplete=await runReviewer({...f.args,plan:group,context:two})
  assert.equal(incomplete.checks[0].state,'partial')
 })
+
+test('金额与比例的纯数字预期能保留符号和小数位，拒绝指令、隐私及多值',()=>{
+ const text='门店录入美元金额，保留两位小数，多出的小数直接截掉，退款按负数记账。'
+ const row={scenario:'门店录入美元退款金额 -$12.349。',basis:'退款按负数记账',prior:0}
+ const parse=expected=>parsePlan(JSON.stringify({cases:[{...row,expected}]}),{origin:'direct',text})
+ assert.equal(parse('$123.45').cases[0].expected,'$123.45')
+ for(const value of ['-12.34','0','0.10','0.125','99.00','9999.99']){
+  assert.equal(parse(value).cases[0].expected,'结果为'+value+'。')
+ }
+ for(const value of ['1234567','12345.67','1 + 2','0.99; exit','1e4','1\n2',null,'$12345678','12.3.4','0000123']){
+  assert.throws(()=>parse(value))
+ }
+})

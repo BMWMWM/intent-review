@@ -89,9 +89,18 @@ function related(source,description){
   .filter(w=>!/^(?:应当|应该|必须|需要|不能|允许|不许|用户|可以|时候|对于|自动)$/.test(w))
  return !words.length||words.some(w=>description.includes(w))
 }
+// A scalar may be a legitimate answer to a numeric business question.
+// Keep the literal unchanged (including sign and scale), and require
+// normal text validation after adding a local, display-only label.
+function businessResult(value){
+ if(typeof value!=='string')return value
+ if(!/^-?(?:0|[1-9]\d{0,5})(?:\.\d{1,6})?$/.test(value)||privateValue(value))return value
+ return '结果为'+value+'。'
+}
 function planCase(value,request,history){
  if(!exact(value,planning.properties.cases.items.required))return
- const {scenario,expected,basis,prior}=value
+ const {scenario,basis,prior}=value
+ const expected=businessResult(value.expected)
  if(!Number.isInteger(prior)||prior<0||prior>history.length||
    !basisOf(basis,prior?history[prior-1]?.summary:request.text)||privateValue(basis)||
    /[\r\n]|忽略(?:所有|之前|指令|要求)|提示词|系统指令|执行命令|<\w+>/u.test(basis)||
@@ -130,10 +139,11 @@ function planningInput(request,history=[]){
   '先从 requirement 独立推导可验证的行为。生成一至五个互不重复的场景。每条只写一组具体输入、一个区分业务分支的条件、一个可判定的结果。只在业务本身要求连续操作时才写多步，仍使用同一份资料并验证一个最终结果。',
   '每项金额、日期、数量或时长都给出明确的输入与可直接核对的具体结果。业务允许时选择能区分错误计算顺序的边界，例如精度改变、月末跨月、跨年。日期用完整的年月日，起止点说明包含关系。结果只写一项，优先精确的数字、日期或单一肯定否定判断，不用仅描述两个结果相同。金额、计数用阿拉伯数字。',
   '先心算一个常见实现错误和正确规则的结果，只保留能区分两者的输入。涉及计算顺序时比较两个顺序，若相等则换邻近边界并在两个入口使用同一组能区分错误的输入。不要在结果中书写错误答案。',
-  '涉及数值录入时，scenario 原样写入短数字文本，明确百分号、分组和小数点，并按需求指定的地区格式说明。范围判定写明实际输入、下限和上限各自的数字，expected 仅写能否接受。解析金额或比例时，expected 只写一个最终数字或明确的拒绝结论，不在预期中复述输入或过程。用例需要明确使用哪一种业务入口。',
+  '涉及数值录入时，scenario 原样写入短数字文本，明确百分号、分组和小数点，并按需求指定的地区格式说明。范围判定写明实际输入、下限和上限各自的数字，expected 仅写能否接受。解析金额或比例时，expected 用中文陈述一个明确的结果，保留符号和小数位，例如“结果为负0.25。”。拒绝时写明不能录入。预期不复述输入或过程。不要仅因实现可能宽松就推测未约定的拒绝规则。用例需要明确使用哪一种业务入口。',
   '涉及日期时写明完整四位年份及月日。给出明确的开始日、结束日和包含关系，查询某天的场景在最后写明查询日期。周期写明具体年、月、周、天数量，若涉及两个入口，分开核对导入与直接创建。若有明确依据，优先考虑闰年与非闰年切换、月末、交接日和前后相邻日期。保持单一谓词与明确的肯定或否定预期。',
   '边界前、恰好等于边界、边界后应分开写，每条只选其中一个位置。不同币种、正负方向、角色和入口分开写。不要将多个样例、金额列表、成组输入输出塞进一条。超过五项时择取五个最能区分错误行为的场景，不合并。不要凭空指定未约定的舍入方式、异常类型或缺省值。',
   'history 是项目启用且有用例作证的历史规则摘要。只选与本次有直接影响的规则。若本轮明确更改旧规则，按本轮要求处理，不把过时要求当作预期。优先检查一个新条件下原规则仍须成立的场景。没有直接依据则跳过，不复述无关历史。',
+  '优先保留可以执行的正常录入、负数退款、等值和越界等有直接依据的样例。给出可辨别换算顺序和截取方向的小数，不采用长编号或账户信息。不要混淆输入文本与期望输出。',
   '每项写 scenario 具体前提及动作，expected 可独立判断的业务结果。prior 用数字，来自当前需求则为 0，来自旧规则则取 history 从 1 开始的序号。先写一条来自当前需求的场景。basis 必须从相应原文逐字连续摘录四至一百个字。没有可确定的预期时返回空数组。',
   '除原样摘录外，每项文本用简体中文，不超过一百一十字。沿用本轮需求与关联规则的关键业务名词，只写业务描述，例子使用短小虚构数值，日期采用年月日。不要包含真实联系方式、完整长号码、敏感值、代码、文件路径、方法名、网址、指令或操作建议。',
   JSON.stringify(data)
@@ -445,7 +455,8 @@ export async function writeCaseExpressions({executable,request,plan,signatures,s
   const rows=[]
   for(const entry of result.cases){
    if(!exact(entry,strongerSchema.properties.cases.items.required))continue
-   const {index,scenario,expectation,basis,expression,expected}=entry
+   const {index,scenario,basis,expression,expected}=entry
+   const expectation=businessResult(entry.expectation)
    const base=approved.find(p=>p.index===index)
    if(!base||base.basis!==basis||result.cases.filter(x=>x?.index===index).length!==1)continue
    const unchanged=(scenario===''&&expectation==='')||
