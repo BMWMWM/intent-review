@@ -213,6 +213,19 @@ export async function openTracker(root, onUpdate, options = {}) {
       // Bind the CLI's text-free preflight to a single submission. Never put
       // this comparison-only data in the project event queue or scan history.
       const key = JSON.stringify([type,source,project.worktree,sessionId,taskId,requestId])
+      // A newly opened listener can answer before the native grant has
+      // restored its report. Pin the ticket to the post-restore revision,
+      // but never carry a request across a source change or a reconnect.
+      if (type === 'compare' && probe && options.beforeComparison) {
+        const admission = sources
+        let timer
+        try {
+          await Promise.race([options.beforeComparison(),new Promise((_,reject)=>{
+            timer=setTimeout(reject,1800)
+          })])
+        } finally { clearTimeout(timer) }
+        if (closed || sources !== admission || !allowed(source)) invalid()
+      }
       const now = Date.now(),revision = epoch
       for (const [k,expires] of probes) if (expires <= now) probes.delete(k)
       if (type === 'compare' && probe) {

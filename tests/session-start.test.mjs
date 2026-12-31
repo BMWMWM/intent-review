@@ -297,3 +297,22 @@ test('冷启动指纹只走专用持久授权，原文、未授权与失效唤�
   assert.equal(out.result===0,calls.includes('probe'))
  }
 })
+
+test('首次指纹等待原连接初始化报告，之后变更报告或切换来源仍作废',unix,async t=>{
+ for(const mode of ['restore','changed','source']){
+  const {root,project}=await fixture(t)
+  const started=Promise.withResolvers(),ready=Promise.withResolvers()
+  const tracker=await openTracker(root,()=>{},{intervalMs:0,sources:['codex'],
+   beforeComparison:()=>{started.resolve();return ready.promise},feedback:()=>true})
+  t.after(()=>tracker.close())
+  const scope={source:'codex',type:'compare',sessionId:'cold',taskId:'a',requestId:crypto.randomUUID()}
+  const first=send(project,{...scope,probe:true})
+  await started.promise
+  await tracker.setReports(['results.xml'],{expectNew:true})
+  if(mode==='source')await tracker.setSources(['codex'])
+  ready.resolve()
+  assert.equal(await first,mode==='source'?'invalid':'ok')
+  if(mode==='changed')await tracker.setReports([])
+  assert.equal(await send(project,{...scope,probe:false,text:'d'.repeat(64)}),mode==='restore'?'ok':'invalid')
+ }
+})

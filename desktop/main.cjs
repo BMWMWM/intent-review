@@ -306,7 +306,7 @@ async function connect(){
    review?.observe(s)
    send('state',{...s,sources:[...watch.sources],watchReports:[...watch.reports],savedReview:restored})
    restored=undefined
-  },{reports,sources,intervalMs:3500,signal:control.signal,feedback:async e=>{
+  },{reports,sources,intervalMs:3500,signal:control.signal,beforeComparison:()=>opened,feedback:async e=>{
     await opened
     if(mine!==epoch||quitting)return null
     return plan?.mode?.feedback(e)??review?.feedback(e)
