@@ -346,3 +346,36 @@ test('只对明确的临时连接故障进行一次有界重连，权限失败�
   assert.equal(await readFile(join(f.executable,'../attempts'),'utf8'),transient?'11':'1')
  }
 })
+
+test('规划逐条区分边界，复核接受等价输入，部分证据也须指向唯一已通过的断言',localOnly,async t=>{
+ const design=planningPrompt(request,history)
+ assert.match(design,/每条只写一组具体输入/)
+ assert.match(design,/连续操作/)
+ const check=reviewPrompt(request,context,plan)
+ assert.match(check,/等价断言/)
+ assert.match(check,/仅换一个金额/)
+ const checks=[{index:1,state:'partial',method:'exactAmount'},{index:2,state:'partial',method:'missing'}]
+ const f=await double(t,reply({...empty(),checks}))
+ const result=await runReviewer({...f.args,plan})
+ assert.equal(result.kind,'uncertain')
+ assert.deepEqual(result.checks,[{state:'partial',method:'exactAmount'},{state:'uncertain',method:''}])
+ assert.equal(opinionReply(result),undefined)
+ const bundle={...context,existing:[{name:'exactAmount',code:'assertTrue(true);'}]}
+ const duplicate=await runReviewer({...f.args,context:bundle,plan})
+ assert.ok(duplicate.checks.every(r=>r.state==='uncertain'&&!r.method))
+ const noProof=await runReviewer({...f.args,context:{...context,tests:[{name:'exactAmount',code:'// assertEquals(0, total);'}]},plan})
+ assert.ok(noProof.checks.every(r=>r.state==='uncertain'&&!r.method))
+})
+test('单条断言不能证明多个独立边界，旧版金额列表也只认部分证据',localOnly,async t=>{
+ const checks=[1,2].map(index=>({index,state:'covered',method:'exactAmount'}))
+ const f=await double(t,reply({...empty(),checks}))
+ const separate=[mainCase,{...mainCase,scenario:'普通会员订单金额刚好一百元。',expected:'应收九十元。'}]
+ const result=await runReviewer({...f.args,plan:separate})
+ assert.deepEqual(result.checks.map(r=>r.state),['partial','partial'])
+ const group=[{...mainCase,scenario:'普通会员订单金额为99、100、101元。',expected:'应收99、90、91元。'}]
+ const old=await runReviewer({...f.args,plan:group})
+ assert.deepEqual(old.checks,[{state:'partial',method:'exactAmount'}])
+ const two={...context,tests:[{name:'exactAmount',code:'assertEquals(99, price(99)); assertEquals(90, price(100));'}]}
+ const incomplete=await runReviewer({...f.args,plan:group,context:two})
+ assert.equal(incomplete.checks[0].state,'partial')
+})

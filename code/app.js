@@ -832,14 +832,15 @@ function planView(){
  const time=new Date(plan.finishedAt).toLocaleTimeString('zh-CN',{hour12:false})
  const list=plan.cases.map((item,i)=>{
   const check=checks?.[i],covered=check?.state==='covered'&&check.method
-  const label=covered?'有对应断言':check?.state==='gap'?'缺少断言':checks||relay.opinion?'待核对':'待执行'
+  const partial=check?.state==='partial'&&check.method
+  const label=covered?'有对应断言':partial?'部分有依据':check?.state==='gap'?'缺少断言':checks||relay.opinion?'待核对':'待执行'
   return '<li><b class="'+(covered?'bound':'unresolved')+'">'+label+'</b><div>'+safe(item.scenario)+
    '<p>预期　'+safe(item.expected)+'</p><small>'+(item.prior?'历史规则':'本轮原文')+'　'+safe(item.basis)+'</small>'+
-   (covered?'<small>对应方法　'+safe(check.method)+'</small>':'')+'</div></li>'
+   (covered||partial?'<small>对应方法　'+safe(check.method)+'</small>':'')+'</div></li>'
  }).join('')
  return '<details class="demandAudit prePlan" open><summary>开发前验收方案 · '+plan.cases.length+' 个场景 · 参考 '+Number(plan.historyCount)+' 条规则</summary>'+
   '<p>'+safe(time)+' 已生成 · 工程版本 '+safe(plan.snapshot.slice(0,10))+' · 方案未提前发给开发会话</p><ul>'+list+'</ul>'+
-  '<p>按首次全量通过时送审的片段对照。模型判断供核对，后续补测结果单独显示。</p></details>'
+  '<p>按首次全量通过时选取的断言核对。部分有依据表示仍有条件未覆盖，后续补测结果单独显示。</p></details>'
 }
 function secondView(){
  const o=relay.opinion

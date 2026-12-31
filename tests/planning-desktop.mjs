@@ -120,9 +120,10 @@ try{
  assert.deepEqual(await panel.locator('li > b').allTextContents(),Array(3).fill('待执行'))
  const method='testTotalAfterPayment'+'Amount'.repeat(10)
  await send('review',{...base,phase:'complete',plan,opinion:{kind:'uncertain',reason:'需要确认实际范围。',
-  checks:[{state:'covered',method},{state:'gap',method:''},{state:'uncertain',method:''}]}})
+  checks:[{state:'covered',method},{state:'gap',method:''},{state:'partial',method:'testSmallPayment'}]}})
  await p.getByText('有对应断言',{exact:true}).waitFor()
- assert.deepEqual(await panel.locator('li > b').allTextContents(),['有对应断言','缺少断言','待核对'])
+ assert.deepEqual(await panel.locator('li > b').allTextContents(),['有对应断言','缺少断言','部分有依据'])
+ assert.ok((await items.nth(2).innerText()).includes('testSmallPayment'))
  assert.match(await items.nth(1).innerText(),/历史规则/)
  assert.ok((await items.first().innerText()).includes(method))
  assert.ok((await panel.innerText()).includes(plan.snapshot.slice(0,10)))
